@@ -1,0 +1,63 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+.pnp.*
+
+# Build outputs
+dist/
+build/
+.next/
+out/
+web-build/
+*.tsbuildinfo
+
+# Expo & Native
+.expo/
+.expo-shared/
+android/
+ios/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+*.apk
+*.aab
+*.ipa
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.crt
+
+# Logs & Coverage
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+coverage/
+.nyc_output/
+
+# Tests & Playwright
+playwright-report/
+test-results/
+.vitest/
+
+# Prisma & DB
+*.db
+*.sqlite
+*.sqlite-journal
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
