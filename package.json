@@ -1,0 +1,35 @@
+{
+  "name": "ahorroapp-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "build:shared": "pnpm --filter @ahorroapp/shared build",
+    "build:core": "pnpm build:shared && pnpm --filter @ahorroapp/core build",
+    "build": "pnpm build:shared && pnpm build:core && pnpm --filter @ahorroapp/back build",
+    "dev:back": "pnpm build:core && pnpm --filter @ahorroapp/back dev",
+    "dev:mobile": "pnpm build:shared && pnpm --filter @ahorroapp/mobile start",
+    "dev:web": "pnpm build:shared && pnpm --filter @ahorroapp/mobile web",
+    "export:web": "pnpm build:shared && pnpm --filter @ahorroapp/mobile export:web",
+    "typecheck": "pnpm build:shared && pnpm build:core && pnpm --filter @ahorroapp/back typecheck && pnpm --filter @ahorroapp/mobile typecheck && pnpm --filter @ahorroapp/tests typecheck",
+    "test": "pnpm test:unit && pnpm test:integration",
+    "test:unit": "pnpm build:core && pnpm --filter @ahorroapp/tests test:unit",
+    "test:integration": "pnpm build:core && pnpm --filter @ahorroapp/tests test:integration",
+    "prisma:generate": "pnpm --filter @ahorroapp/core db:generate && pnpm --filter @ahorroapp/core db:generate:logs",
+    "prisma:migrate": "pnpm --filter @ahorroapp/core db:migrate",
+    "prisma:migrate:logs": "pnpm --filter @ahorroapp/core db:migrate:logs",
+    "prisma:deploy": "pnpm --filter @ahorroapp/core db:deploy && pnpm --filter @ahorroapp/core db:deploy:logs",
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
+    "test:db:up": "docker compose -f docker-compose.test.yml up -d --wait",
+    "test:db:down": "docker compose -f docker-compose.test.yml down",
+    "prepare": "husky"
+  },
+  "devDependencies": {
+    "dotenv-cli": "^11.0.0",
+    "husky": "^9.1.7",
+    "prisma": "5.22.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  }
+}

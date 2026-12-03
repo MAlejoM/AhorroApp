@@ -62,4 +62,14 @@ Las credenciales de terceros (`apiKey`, `apiSecret`, tokens) nunca se guardan en
 | **Abuso de endpoints de Cron** | Tercero invoca `/api/internal/cron/*` para saturar Neon/APIs | Firma HMAC-SHA256 con `CRON_SECRET` + timestamp window <= 5 minutos + `SyncJob` idempotente |
 | **Fuga de tokens en dispositivo perdido** | Acceso físico al teléfono | Tokens en `expo-secure-store` (Keychain/Keystore hardware) + bloqueo biométrico opcional al abrir la app |
 | **Fuga de datos sensibles en logs** | Logging accidental de headers o cuerpos con credenciales | Middleware `requestLogger` con redacción explícita de `authorization`, `apiKey`, `apiSecret`, `password`, `refreshToken` |
-| **Ataque de fuerza bruta en login** | Intentos automatizados de contraseña | Rate limiting estricto por IP + usuario (`RATE_LIMIT_LOGIN_MAX = 5` intentos / ventana) y hashing `argon2id` |
+| **Ataque de fuerza bruta en login** | Intentos automatizados de contraseña | Rate limiting estricto por IP + usuario (`RATE_LIMIT_LOGIN_MAX = 5` intentos / ventana) y hashing `scrypt` (`node:crypto`) detrás de `IPasswordHasher` |
+
+---
+
+## 5. Postura Post-Cuántica Práctica (Crypto-Agility)
+
+AhorroApp adopta criterios de resistencia cuántica prácticos desde su diseño sin sumar fragilidad de compilación nativa:
+
+1. **En reposo y autenticación:** **AES-256-GCM** (`AesGcmSecretCipher`), **HMAC-SHA256/512** (Cron guard y JWT `HS512`) y **`scrypt`** (*memory-hard* nativo de `node:crypto`) mantienen margen de seguridad frente al algoritmo de Grover (256 bits simétricos / 128 bits efectivos post-cuánticos).
+2. **Crypto-agility:** tanto `EncryptedPayload` (`keyVersion`) como `IPasswordHasher` (`scrypt$v1$...`) versionan el algoritmo por registro, permitiendo rotar o migrar algoritmos sin cortes ni downtime.
+3. **En tránsito:** al servir backend y web detrás de Cloudflare, **TLS 1.3 con intercambio de claves híbrido post-cuántico (`X25519MLKEM768`)** protege automáticamente contra ataques *"Harvest Now, Decrypt Later"*.

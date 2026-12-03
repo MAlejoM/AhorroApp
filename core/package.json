@@ -1,0 +1,33 @@
+{
+  "name": "@ahorroapp/core",
+  "version": "0.1.0",
+  "private": true,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "prisma": {
+    "schema": "prisma/schema.prisma"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "db:generate": "prisma generate --schema=prisma/schema.prisma",
+    "db:generate:logs": "prisma generate --schema=prisma/logs/schema.prisma",
+    "db:migrate": "prisma migrate dev --schema=prisma/schema.prisma",
+    "db:migrate:logs": "prisma migrate dev --schema=prisma/logs/schema.prisma",
+    "db:deploy": "prisma migrate deploy --schema=prisma/schema.prisma",
+    "db:deploy:logs": "prisma migrate deploy --schema=prisma/logs/schema.prisma"
+  },
+  "dependencies": {
+    "@ahorroapp/shared": "workspace:*",
+    "@prisma/client": "5.22.0",
+    "decimal.js": "^10.5.0",
+    "valibot": "^1.0.0",
+    "winston": "^3.17.0",
+    "winston-transport": "^4.9.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "prisma": "5.22.0",
+    "typescript": "^5.7.3"
+  }
+}

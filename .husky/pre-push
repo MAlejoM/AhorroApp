@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+while read local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/prd" ] || [ "$remote_ref" = "refs/heads/main" ]; then
+    echo "Blocked: direct push to $remote_ref is disabled. Use a Pull Request from tst."
+    exit 1
+  fi
+done
+exit 0

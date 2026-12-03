@@ -103,13 +103,18 @@ AhorroApp/
     └── integration/health.test.ts
 ```
 
-### 2.3. Configuración Crítica para `pnpm` + Metro (`node-linker=hoisted`)
-`pnpm` por defecto usa symlinks estrictos en `.pnpm/` que históricamente rompen la resolución de módulos de **Metro Bundler** en React Native / Expo. Para evitarlo sin perder `pnpm`:
+### 2.3. Configuración Crítica para `pnpm 12` + Metro (`nodeLinker: hoisted`)
+`pnpm` por defecto usa symlinks estrictos en `.pnpm/` que históricamente rompen la resolución de módulos de **Metro Bundler** en React Native / Expo. En `pnpm 12`, estas directivas se declaran directamente en `pnpm-workspace.yaml` (y opcionalmente en `.npmrc` para compatibilidad con versiones anteriores):
 
-1. Crear `.npmrc` en la raíz:
-```ini
-node-linker=hoisted
-shamefully-hoist=true
+1. Configurar en `pnpm-workspace.yaml`:
+```yaml
+nodeLinker: hoisted
+shamefullyHoist: true
+allowBuilds:
+  '@prisma/client': true
+  '@prisma/engines': true
+  esbuild: true
+  prisma: true
 ```
 2. En `mobile/metro.config.js`, incluir la raíz del monorepo en `watchFolders` y resolver `node_modules` tanto de `mobile/` como de la raíz, envolviendo con `withNativeWind`:
 ```js

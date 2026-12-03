@@ -49,13 +49,13 @@ flowchart LR
 
 ## 3. Estructura del Monorepo (`pnpm workspace`)
 
-Alineada con los repositorios productivos del equipo (`core/`, `back/`, `tests/`), sumando `shared/` (TypeScript puro para DTOs y esquemas Valibot compartidos con mobile/web) y sustituyendo Next.js por `mobile/` en Expo con `.npmrc` (`node-linker=hoisted`) y hooks propios livianos (`useApi`):
+Alineada con los repositorios productivos del equipo (`core/`, `back/`, `tests/`), sumando `shared/` (TypeScript puro para DTOs y esquemas Valibot compartidos con mobile/web) y sustituyendo Next.js por `mobile/` en Expo con `nodeLinker: hoisted` en `pnpm-workspace.yaml` y hooks propios livianos (`useApi`):
 
 ```text
 AhorroApp/
-├── .npmrc                          # node-linker=hoisted para compatibilidad Expo/Metro
+├── .npmrc                          # Compatibilidad legacy node-linker=hoisted
 ├── package.json                    # Scripts globales, Husky y lint-staged
-├── pnpm-workspace.yaml             # workspaces: shared, core, back, mobile, tests
+├── pnpm-workspace.yaml             # workspaces + nodeLinker: hoisted + allowBuilds (pnpm 12)
 ├── tsconfig.base.json              # Strict TypeScript compartido
 ├── AGENTS.md                       # Reglas de arquitectura y código
 ├── docs/                           # Documentación completa + ADRs + detalle de fases

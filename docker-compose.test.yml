@@ -1,0 +1,20 @@
+services:
+  postgres-test:
+    image: postgres:16-alpine
+    container_name: ahorroapp-db-test
+    environment:
+      POSTGRES_USER: ahorro
+      POSTGRES_PASSWORD: ahorro
+      POSTGRES_DB: ahorroapp_test
+      TZ: America/Argentina/Buenos_Aires
+    ports:
+      - "5437:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    volumes:
+      - ./docker/init-test-dbs.sql:/docker-entrypoint-initdb.d/init-test-dbs.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ahorro -d ahorroapp_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 10

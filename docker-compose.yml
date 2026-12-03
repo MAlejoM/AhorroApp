@@ -1,0 +1,23 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ahorroapp-db-dev
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ahorro
+      POSTGRES_PASSWORD: ahorro
+      POSTGRES_DB: ahorroapp_dev
+      TZ: America/Argentina/Buenos_Aires
+    ports:
+      - "5436:5432"
+    volumes:
+      - ahorroapp_pgdata:/var/lib/postgresql/data
+      - ./docker/init-dbs.sql:/docker-entrypoint-initdb.d/init-dbs.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ahorro -d ahorroapp_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  ahorroapp_pgdata:

@@ -35,6 +35,10 @@ Toda la documentación está redactada en Markdown estándar compatible con GitH
 ### Estrategia y Planificación
 - [Hoja de Ruta Detallada (Fases 0 a 5)](./docs/ROADMAP.md) — Épicas, checklists accionables, riesgos y Definition of Done para Notion.
 - [Fase 1 — Especificación Técnica de Scaffolding](./docs/fases/fase-1-scaffolding.md) — Arquitectura exacta del monorepo, `shared/`, Postgres dual en Neon, seguridad y Expo/Metro.
+- [Fase 2 — Especificación Técnica del MVP Core](./docs/fases/fase-2-mvp-core.md) — Auth con `scrypt` post-cuántico, pareja (`SHARED`), motor `HOURLY_POOL`, FCI diario, Presupuesto Libre y Simulador SVG.
+- [Fase 3 — Conectores Híbridos y Smart Import (Resumen)](./docs/fases/fase-3-conectores-smart-import.md) — Binance/PPI Read-Only, Cron HTTP y Smart Import (captura/PDF/CSV).
+- [Fase 4 — QA en Pareja y Tiendas (Resumen)](./docs/fases/fase-4-qa-y-tiendas.md) — Compliance Google Play / App Store, TestFlight y builds EAS.
+- [Fase 5 — Evolución y Comercialización (Resumen)](./docs/fases/fase-5-evolucion-y-venta.md) — OAuth nativo, alertas push, monetización IAP y Handover Pack.
 - [01 — Visión, Producto y Diferenciador](./docs/01-vision-y-producto.md) — Propuesta de valor, matriz competitiva, arquetipos de usuario y KPIs.
 - [AGENTS.md](./AGENTS.md) — Reglas de ingeniería, convenciones DDD, precisión monetaria, fechas y flujo Git.
 
