@@ -45,7 +45,7 @@ flowchart TB
 
 | Dimensión | Cuenta Personal Gratuita (Elegida) | VPS Geiko / Dokploy (Alternativa) |
 |---|---|---|
-| **Base de Datos** | **Neon Free Tier** (Postgres 16, 0.5 GB, 100 CU-h/mes) | Postgres `16-alpine` ya corriendo (~30 MB RAM extra) |
+| **Base de Datos** | **Neon Free Tier** (2 bases: `ahorroapp` + `ahorroapp_logs` con `AsyncBatchTransport` event-driven y purga > 30d; 0.5 GB / 100 CU-h/mes) | Postgres `16-alpine` ya corriendo (2 bases, ~30 MB RAM extra) |
 | **Backend API** | **Fly.io** o **Render** en Docker (\$0 / tier bajo) | Contenedor `back` en `dokploy-network` (~100 MB RAM) |
 | **Frontend Web** | **Cloudflare Pages** (export estático Expo, \$0 ilimitado) | Nginx / contenedor en Dokploy o Cloudflare Pages |
 | **Jobs Programados** | **Cron HTTP firmado** cada 6–12 hs (GitHub Actions / CF Cron) | Worker `pg-boss` continuo (~70 MB RAM) |

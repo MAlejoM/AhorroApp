@@ -18,7 +18,7 @@ Adicionalmente, el proyecto funciona como **Prueba de Concepto (PoC) de ingenier
 
 | Capa | Tecnología | Propósito |
 |---|---|---|
-| **Monorepo** | `pnpm` workspaces | Orquestación de paquetes (`core`, `back`, `mobile`, `tests`) |
+| **Monorepo** | `pnpm` workspaces | Orquestación de paquetes (`shared`, `core`, `back`, `mobile`, `tests`) |
 | **Core & Dominio** | TypeScript + DDD puro + Prisma 5 + Valibot | Entidades, Value Objects (`Money`), casos de uso y esquemas |
 | **Backend API** | Node.js 20+ + Express 4 + JWT + AES-256-GCM | API REST, autenticación, cifrado de credenciales y Cron HTTP |
 | **App Multiplataforma** | React Native + Expo (Expo Router + NativeWind + RN Web) | Binario nativo iOS/Android + exportación estática Web |
@@ -34,6 +34,7 @@ Toda la documentación está redactada en Markdown estándar compatible con GitH
 
 ### Estrategia y Planificación
 - [Hoja de Ruta Detallada (Fases 0 a 5)](./docs/ROADMAP.md) — Épicas, checklists accionables, riesgos y Definition of Done para Notion.
+- [Fase 1 — Especificación Técnica de Scaffolding](./docs/fases/fase-1-scaffolding.md) — Arquitectura exacta del monorepo, `shared/`, Postgres dual en Neon, seguridad y Expo/Metro.
 - [01 — Visión, Producto y Diferenciador](./docs/01-vision-y-producto.md) — Propuesta de valor, matriz competitiva, arquetipos de usuario y KPIs.
 - [AGENTS.md](./AGENTS.md) — Reglas de ingeniería, convenciones DDD, precisión monetaria, fechas y flujo Git.
 

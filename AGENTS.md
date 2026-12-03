@@ -10,11 +10,12 @@ El proyecto se estructura como un monorepo `pnpm` inspirado en arquitectura Hexa
 
 ```text
 AhorroApp/
-  core/       # Dominio puro, Value Objects, AppServices, Container DI, Prisma y Valibot
+  shared/     # DTOs compartidos, esquemas Valibot y helpers puros multiplataforma (sin Node/Prisma)
+  core/       # Dominio puro, Value Objects, AppServices, Container DI, Prisma dual (app + logs) y Winston
   back/       # Adaptadores HTTP Express, middlewares de auth/rate-limit, Cron HTTP
-  mobile/     # App Expo (iOS, Android y Web) con Expo Router y NativeWind
+  mobile/     # App Expo (iOS, Android y Web) con Expo Router, NativeWind y hooks propios
   tests/      # Suites Vitest (unit, integration con Postgres Docker) y E2E
-  docs/       # Documentación viva del producto, dominio, arquitectura, ADRs y manuales
+  docs/       # Documentación viva del producto, dominio, arquitectura, ADRs, fases y manuales
 ```
 
 ### Reglas estrictas entre capas
