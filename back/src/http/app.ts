@@ -1,7 +1,15 @@
 import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
-import type { IHealthChecker, ILogger } from '@ahorroapp/core';
+import type {
+  AuthAppService,
+  IHealthChecker,
+  IJwtProvider,
+  ILogger,
+  IncomeAllocationAppService,
+  PortfolioFxAppService,
+  WorkspaceAppService,
+} from '@ahorroapp/core';
 import { createErrorHandler } from '../middlewares/errorHandler';
 import { createGlobalRateLimiter } from '../middlewares/rateLimiter';
 import { createRequestLogger } from '../middlewares/requestLogger';
@@ -18,6 +26,12 @@ export interface AppDependencies {
   globalRateLimitMax: number;
   skipLogPaths: string[];
   nowSecondsFn?: () => number;
+  loginRateLimitMax?: number;
+  jwtProvider?: IJwtProvider;
+  authService?: AuthAppService;
+  workspaceService?: WorkspaceAppService;
+  incomeAllocationService?: IncomeAllocationAppService;
+  portfolioFxService?: PortfolioFxAppService;
 }
 
 export function createApp(deps: AppDependencies): Express {
@@ -64,6 +78,12 @@ export function createApp(deps: AppDependencies): Express {
       healthChecker: deps.healthChecker,
       cronSecret: deps.cronSecret,
       nowSecondsFn: deps.nowSecondsFn,
+      loginRateLimitMax: deps.loginRateLimitMax,
+      jwtProvider: deps.jwtProvider,
+      authService: deps.authService,
+      workspaceService: deps.workspaceService,
+      incomeAllocationService: deps.incomeAllocationService,
+      portfolioFxService: deps.portfolioFxService,
     }),
   );
 

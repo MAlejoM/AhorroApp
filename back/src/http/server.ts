@@ -7,6 +7,7 @@ async function bootstrap(): Promise<void> {
   const container = createContainer({
     databaseUrl: env.DATABASE_URL,
     logsDatabaseUrl: env.LOGS_DATABASE_URL,
+    jwtSecret: env.JWT_SECRET,
     masterEncryptionKey: env.MASTER_ENCRYPTION_KEY,
     logLevel: env.LOG_LEVEL,
     logConsole: env.LOG_CONSOLE,
@@ -31,7 +32,13 @@ async function bootstrap(): Promise<void> {
     isProduction: env.NODE_ENV === 'production',
     trustProxy: env.RATE_LIMIT_TRUST_PROXY,
     globalRateLimitMax: env.RATE_LIMIT_GLOBAL_MAX,
+    loginRateLimitMax: env.RATE_LIMIT_LOGIN_MAX,
     skipLogPaths,
+    jwtProvider: container.jwtProvider,
+    authService: container.authService,
+    workspaceService: container.workspaceService,
+    incomeAllocationService: container.incomeAllocationService,
+    portfolioFxService: container.portfolioFxService,
   });
 
   const server = app.listen(env.PORT, () => {

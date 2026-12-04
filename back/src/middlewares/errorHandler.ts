@@ -29,6 +29,21 @@ export function createErrorHandler(logger: ILogger, isProduction: boolean) {
       return;
     }
 
+    if (
+      err !== null &&
+      typeof err === 'object' &&
+      'code' in err &&
+      (err as { code?: unknown }).code === 'P2002'
+    ) {
+      res.status(409).json({
+        error: {
+          code: 'RESOURCE_ALREADY_EXISTS',
+          message: 'El recurso ya existe',
+        },
+      });
+      return;
+    }
+
     const message = err instanceof Error ? err.message : 'Unexpected server error';
     logger.error('unhandled_http_error', {
       context: 'errorHandler',

@@ -1,3 +1,4 @@
+import type { AuthResponseDTO } from '@ahorroapp/shared';
 import { tokenStore } from '../storage/tokenStore';
 
 export class ApiClientError extends Error {
@@ -17,17 +18,59 @@ export interface RequestOptions {
   body?: unknown;
   signal?: AbortSignal;
   timeoutMs?: number;
+  skipAuthRefresh?: boolean;
 }
 
 const DEFAULT_API_URL = 'http://localhost:3001';
+let inflightRefresh: Promise<string | null> | null = null;
 
 export function getApiBaseUrl(): string {
   const configured = process.env.EXPO_PUBLIC_API_URL;
   return (configured && configured.trim() ? configured : DEFAULT_API_URL).replace(/\/+$/, '');
 }
 
+async function tryRefreshAccessToken(): Promise<string | null> {
+  if (inflightRefresh) {
+    return inflightRefresh;
+  }
+
+  inflightRefresh = (async () => {
+    try {
+      const refreshToken = await tokenStore.getRefreshToken();
+      if (!refreshToken) return null;
+
+      const response = await fetch(`${getApiBaseUrl()}/api/auth/refresh`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ refreshToken }),
+      });
+
+      if (!response.ok) {
+        await tokenStore.clear();
+        return null;
+      }
+
+      const data = (await response.json()) as AuthResponseDTO;
+      await Promise.all([
+        tokenStore.setAccessToken(data.accessToken),
+        tokenStore.setRefreshToken(data.refreshToken),
+      ]);
+      return data.accessToken;
+    } catch {
+      return null;
+    } finally {
+      inflightRefresh = null;
+    }
+  })();
+
+  return inflightRefresh;
+}
+
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const timeoutMs = options.timeoutMs ?? 10000;
+  const timeoutMs = options.timeoutMs ?? 12000;
   const controller = new AbortController();
   const externalSignal = options.signal;
 
@@ -43,24 +86,33 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const token = await tokenStore.getAccessToken();
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
+    const executeFetch = async (overrideToken?: string): Promise<Response> => {
+      const token = overrideToken ?? (await tokenStore.getAccessToken());
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+      };
+      if (options.body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      return fetch(`${getApiBaseUrl()}${path}`, {
+        method: options.method ?? 'GET',
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: controller.signal,
+      });
     };
 
-    if (options.body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-    }
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
+    let response = await executeFetch();
 
-    const response = await fetch(`${getApiBaseUrl()}${path}`, {
-      method: options.method ?? 'GET',
-      headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-      signal: controller.signal,
-    });
+    if (response.status === 401 && !options.skipAuthRefresh && !path.startsWith('/api/auth/')) {
+      const newToken = await tryRefreshAccessToken();
+      if (newToken) {
+        response = await executeFetch(newToken);
+      }
+    }
 
     if (response.status === 204) {
       return undefined as T;

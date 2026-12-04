@@ -10,6 +10,7 @@ describe('Integration: Health against real PostgreSQL', () => {
   const container = createContainer({
     databaseUrl,
     logsDatabaseUrl,
+    jwtSecret: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
     masterEncryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
     logLevel: 'info',
     logConsole: false,

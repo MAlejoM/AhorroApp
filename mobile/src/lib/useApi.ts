@@ -12,11 +12,8 @@ export function useApi<T>(fetcher: (signal: AbortSignal) => Promise<T>): UseApiS
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
-  const fetcherRef = useRef(fetcher);
   const activeControllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
-
-  fetcherRef.current = fetcher;
 
   const execute = useCallback(async () => {
     activeControllerRef.current?.abort();
@@ -27,7 +24,7 @@ export function useApi<T>(fetcher: (signal: AbortSignal) => Promise<T>): UseApiS
     setError(null);
 
     try {
-      const result = await fetcherRef.current(controller.signal);
+      const result = await fetcher(controller.signal);
       if (mountedRef.current && !controller.signal.aborted) {
         setData(result);
       }
@@ -44,7 +41,7 @@ export function useApi<T>(fetcher: (signal: AbortSignal) => Promise<T>): UseApiS
         setLoading(false);
       }
     }
-  }, []);
+  }, [fetcher]);
 
   useEffect(() => {
     mountedRef.current = true;
