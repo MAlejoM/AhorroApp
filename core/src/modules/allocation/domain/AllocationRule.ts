@@ -97,12 +97,36 @@ export class AllocationRule extends ValueObject<AllocationRuleProps> {
   }
 
   public distribute(netIncome: Money): AllocationResult {
-    const fixed = netIncome.percentage(this.props.fixedPct);
-    const freeSpending = netIncome.percentage(this.props.freeSpendingPct);
-    // Asignamos el residuo de centavos al bloque ahorro para preservar suma exacta
-    const savings = netIncome.subtract(fixed).subtract(freeSpending);
-    const emergencyBucket = savings.percentage(this.props.emergencyShareOfSavingsPct);
-    const usdBucket = savings.subtract(emergencyBucket);
+    const roundedNet = netIncome.round();
+    let fixed = roundedNet.percentage(this.props.fixedPct);
+    let freeSpending = roundedNet.percentage(this.props.freeSpendingPct);
+    let savings = roundedNet.percentage(this.props.savingsPct);
+
+    const diff = roundedNet.subtract(fixed).subtract(freeSpending).subtract(savings);
+    if (!diff.isZero()) {
+      const savingsPctDec = new Decimal(this.props.savingsPct);
+      const freePctDec = new Decimal(this.props.freeSpendingPct);
+      if (savingsPctDec.gt(0) && !savings.add(diff).isNegative()) {
+        savings = savings.add(diff);
+      } else if (freePctDec.gt(0) && !freeSpending.add(diff).isNegative()) {
+        freeSpending = freeSpending.add(diff);
+      } else {
+        fixed = fixed.add(diff);
+      }
+    }
+
+    const emergencyPctDec = new Decimal(this.props.emergencyShareOfSavingsPct);
+    const usdPctDec = new Decimal(this.props.usdShareOfSavingsPct);
+    let emergencyBucket = savings.percentage(this.props.emergencyShareOfSavingsPct);
+    let usdBucket = savings.subtract(emergencyBucket);
+
+    if (usdPctDec.isZero() && emergencyPctDec.gt(0)) {
+      emergencyBucket = savings;
+      usdBucket = Money.zero(savings.currency);
+    } else if (usdBucket.isNegative()) {
+      emergencyBucket = savings;
+      usdBucket = Money.zero(savings.currency);
+    }
 
     return {
       fixed,

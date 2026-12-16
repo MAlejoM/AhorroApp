@@ -10,7 +10,8 @@
 flowchart LR
     F0["Fase 0: Fundacion Documental y DDD"] --> F1["Fase 1: Scaffolding y CI Base"]
     F1 --> F2["Fase 2: MVP Core (Pagate Primero)"]
-    F2 --> F3["Fase 3: Conectores Hibridos y Smart Import"]
+    F2 --> F25["Fase 2.5: Hardening, DDD Estricto y Balance Real"]
+    F25 --> F3["Fase 3: Conectores Hibridos y Smart Import"]
     F3 --> F4["Fase 4: QA en Pareja y Tiendas (Play/App Store)"]
     F4 --> F5["Fase 5: Evolucion y Comercializacion"]
 ```
@@ -22,9 +23,10 @@ flowchart LR
 | Fase | Nombre | Objetivo Principal | Duración Estimada | Hito / Entregable Visible |
 |---|---|---|---|---|
 | **Fase 0** | Fundación Documental | Cerrar visión, DDD, máquinas de estado, arquitectura, seguridad, compliance y plan | **Completada** (`d65930f`) | Repo Git privado + documentación fundacional completa |
-| **Fase 1** | Scaffolding e Infra Base | Levantar monorepo `pnpm` (`shared`, `core`, `back`, `mobile`, `tests`) + Postgres + CI | **Completada y Auditada** (`87d8bce`) | Monorepo compilando, 22 tests unitarios iniciales y `export:web` OK |
-| **Fase 2** | MVP Core | Motor "Pagate a vos mismo primero", FCI automático, Presupuesto Libre y pareja | **Implementada y Auditada** (`75b9772`, pendiente DB en vivo + QA) | 36 tests unitarios OK, 20 rutas Web OK; falta migración/QA real |
-| **Fase 3** | Conectores Híbridos | Binance Read-Only, PPI Read-Only, Cron HTTP y Smart Import (captura/PDF/CSV) | 2–3 semanas | Patrimonio consolidado automático en ARS y USD sin carga manual tediosa |
+| **Fase 1** | Scaffolding e Infra Base | Levantar monorepo `pnpm` (`shared`, `core`, `back`, `mobile`, `tests`) + Postgres + CI | **Implementada (pendiente `logs/schema.prisma` + migraciones)** | Monorepo base; falta restaurar `logs/schema.prisma` excluido por `.gitignore` |
+| **Fase 2** | MVP Core | Motor "Pagate a vos mismo primero", FCI automático, Presupuesto Libre y pareja | **Base implementada (`75b9772`, brechas -> Fase 2.5)** | Flujos base en código; auditoría detectó brechas críticas a cerrar en Fase 2.5 |
+| **Fase 2.5** | Hardening, DDD Estricto y Balance Real | Cerrar seguridad (Resend, cookie Web, RBAC), DDD/repositorios 100%, valuación FX/cripto y UI sin hardcodes | **Implementada (pendiente correr migraciones e integración con Docker)** | MVP auditado, endurecido y editable en Web/Móvil; falta correr Postgres `:5437` con Docker encendido |
+| **Fase 3** | Conectores Híbridos | Binance Read-Only, PPI Read-Only, Cron HTTP y Smart Import (captura/PDF/CSV) | **En pausa (tras relevar APIs)** | Patrimonio consolidado automático en ARS y USD sin carga manual tediosa |
 | **Fase 4** | QA y Publicación Tiendas | Pruebas reales en pareja, compliance Apple/Google y release en Stores | 3–4 semanas (incluye 14 días Play Store) | App aprobada y publicada en **Play Store**, **App Store** y **Web** |
 | **Fase 5** | Evolución y Venta | OAuth nativo (Apple/Google), alertas avanzadas y monetización opcional | Continua | Producto maduro listo para escalar o comercializar/vender |
 
@@ -51,7 +53,8 @@ Dejar la columna vertebral técnica funcionando de extremo a extremo (Empty Walk
 - [x] Crear `shared-kernel` en `core/`: `Entity.ts`, `ValueObject.ts`, `Money.ts` (con `decimal.js`), `Dates.ts` (`America/Argentina/Buenos_Aires`), `DomainError.ts`, `ApiError.ts`.
 
 #### 1.2. Persistencia y Backend Base
-- [x] Configurar Prisma 5 en `core/` (esquema dual operacional + logs) con modelos base `User`, `Workspace`, `WorkspaceMembership` y `RefreshToken`. *(Migración pendiente de aplicar contra Docker/Neon encendido)*
+- [x] Configurar Prisma 5 en `core/` (esquema dual operacional + logs) con modelos base `User`, `Workspace`, `WorkspaceMembership` y `RefreshToken`.
+- [ ] Restaurar `core/prisma/logs/schema.prisma` (excluido por `logs/` en `.gitignore`) y generar migraciones iniciales contra Docker/Neon encendido *(ver Fase 2.5)*.
 - [x] Definir `docker-compose.yml` local (PostgreSQL 16 `:5436`) y `docker-compose.test.yml` (Postgres `tmpfs` `:5437`).
 - [x] Configurar `back/` con Express 4, `helmet`, `cors`, `rate-limiter`, `requestLogger` (con redacción de secretos) y endpoint `GET /api/health`.
 - [x] Implementar `AesGcmSecretCipher` (`ISecretCipher`) y `CronHttpGuard` (verificación HMAC-SHA256 + anti-replay) con tests unitarios.
@@ -93,26 +96,26 @@ Entregar la primera versión realmente utilizable en el día a día por vos y po
 ### Épicas y Checklist Operativo (Notion)
 
 #### 2.1. Autenticación, Workspaces y Compliance de Cuenta
-- [x] Registro e inicio de sesión con Email + Password (`scrypt` post-cuántico en `node:crypto`), JWT `HS512` (15m) + Refresh Token rotativo (30d).
+- [x] Registro e inicio de sesión con Email + Password (`scrypt` post-cuántico en `node:crypto`), JWT `HS512` (15m) + Refresh Token rotativo (30d). *(Endurecimiento atómico, cookie Web `HttpOnly` y Resend en Fase 2.5)*
 - [x] Desbloqueo biométrico local (`expo-local-authentication` FaceID / Huella) + toggle `PATCH /api/auth/biometrics`.
-- [x] Gestión de **Workspaces**: creación automática de `Workspace PERSONAL` al registrarse + flujo de invitación y aceptación para `Workspace SHARED` (pareja).
-- [x] Flujo completo de **Eliminación de Cuenta In-App** (`POST /api/account/delete` / `AccountDeletionRequest`).
+- [x] Gestión de **Workspaces**: creación automática de `Workspace PERSONAL` al registrarse + flujo de invitación y aceptación para `Workspace SHARED` (pareja). *(RBAC `OWNER`/`MEMBER` y tokens 128-bit en Fase 2.5)*
+- [ ] Flujo seguro de **Eliminación de Cuenta In-App** (`POST /api/account/delete`): hoy el borrado en cascada elimina su propio registro `AccountDeletionRequest` y cuentas/aportes compartidos *(corregido en Fase 2.5)*.
 
 #### 2.2. Motor de Ingresos y Asignación ("Pagate Primero")
-- [x] Configuración de `IncomeSource` (`FIXED` y `HOURLY_POOL` con grilla USD/h, % comisión y % retención/reinversión empresarial).
-- [x] Registro de `IncomeEvent`: cálculo determinístico de neto en mano, contador acumulado de reinversión empresa y disparo de asignación.
-- [x] Motor de `AllocationRule` por **etapas (`SavingsPlanStage`)** (ej. 20/15/65 y transiciones Colchón -> Diversificación -> Crecimiento).
+- [x] Configuración de `IncomeSource` (`FIXED` y `HOURLY_POOL` con grilla USD/h, % comisión y % retención/reinversión empresarial). *(Des-hardcodear UI en Fase 2.5)*
+- [x] Registro de `IncomeEvent`: cálculo determinístico de neto en mano, contador acumulado de reinversión empresa y disparo de asignación. *(Corregir fechas UTC-3 `YYYY-MM-DD` en Fase 2.5)*
+- [x] Motor de `AllocationRule` por **etapas (`SavingsPlanStage`)** (ej. 20/15/65 y transiciones Colchón -> Diversificación -> Crecimiento). *(Confirmación por usuario sin mutar en `GET /copilot` en Fase 2.5)*
 - [x] **Presupuesto Libre Sin Culpa (`FreeSpendingBudget`)**: cálculo de disponible del mes, semana y hoy + modo dual (gasto rápido 2 toques o ajuste semanal de saldo).
 
 #### 2.3. Cuentas, Rendimiento FCI Automático y Tipo de Cambio
-- [x] CRUD de `FinancialAccount` con soporte `PRIVATE_TO_OWNER` o `WORKSPACE_SHARED`.
-- [x] `YieldProfile`: TNA configurable, capitalización diaria automática en `America/Argentina/Buenos_Aires` y botón de **"Conciliar saldo real"**.
-- [x] Módulo `FxRate`: adaptador `DolarApiProvider` (**Oficial, MEP, CCL, Crypto**) con caché PostgreSQL + override manual por evento.
+- [ ] CRUD completo de `FinancialAccount` (crear, editar, archivar, movimientos/transferencias, todas las monedas e instituciones) con soporte `PRIVATE_TO_OWNER` o `WORKSPACE_SHARED`. *(Hoy solo creación parcial en ARS Mercado Pago; completar en Fase 2.5)*
+- [x] `YieldProfile`: TNA configurable, capitalización diaria automática en `America/Argentina/Buenos_Aires` y botón de **"Conciliar saldo real"**. *(Habilitar TNA en `USDT` en Fase 2.5)*
+- [x] Módulo `FxRate`: adaptador `DolarApiProvider` (**Oficial, MEP, CCL, Crypto**) con caché PostgreSQL + override manual por evento. *(Corregir caché/escrituras y valuación `BTC`/`ETH` en Fase 2.5)*
 
 #### 2.4. Copiloto, Simulador, Onboarding y Validación Real
 - [x] Pantalla **Simulador Interactivo de Cartera** con gráfico SVG (`react-native-svg`) a 3, 6, 12 y 24 meses.
-- [x] Alertas tempranas en dashboard: *Cobertura cambiaria* y *Progreso hacia meta de colchón*.
-- [x] Onboarding guiado diferenciado (*Inversor 20/15/65* vs *Orden Simple 50/30/20*).
+- [ ] Alertas tempranas en dashboard: *Cobertura cambiaria* y *Progreso hacia meta de colchón* *(reparar lógica muerta y cálculo FX 30d en Fase 2.5)*.
+- [x] Onboarding guiado diferenciado (*Inversor 20/15/65* vs *Orden Simple 50/30/20*). *(Agregar edición posterior de `SavingsPlan` en Fase 2.5)*
 - [ ] Correr migración Prisma real y suite de integración de Fase 2 contra PostgreSQL (`:5437` / Neon).
 - [ ] Validación real en pareja (vos y tu novia usando la app durante al menos 1 ciclo de cobro real).
 
@@ -135,7 +138,49 @@ Entregar la primera versión realmente utilizable en el día a día por vos y po
 
 ---
 
-## Fase 3 — Conectores Híbridos (Binance, PPI) y Smart Import
+## Fase 2.5 — Hardening de Seguridad, Refactor Hexagonal/DDD Estricto y Balance Real Editable
+
+> Especificación técnica completa en [fase-2.5-hardening-mvp.md](./fases/fase-2.5-hardening-mvp.md).
+
+### Objetivo y Valor Entregado
+Cerrar todos los hallazgos críticos y altos de la auditoría (2026-12-16) antes de desplegar en línea: dejar la base compilando con migraciones reales, blindar autenticación/cookies/Resend y privacidad `SHARED`, completar el refactor **Hexagonal + DDD estricto** (entidades + repositorios), corregir el cálculo FX/cripto/alertas y dejar la app móvil/web 100% editable para gestionar un balance real consolidado.
+
+### Épicas y Checklist Operativo (Notion)
+
+#### 2.5.1. Infraestructura, Prisma Dual, Neon y CI
+- [x] Corregir `.gitignore` (`logs/` -> `/logs/`), restaurar `core/prisma/logs/schema.prisma` y validar `prisma:generate`. *(Pendiente correr `prisma migrate dev` con Docker encendido)*
+- [x] Reparar caché de `DolarApiProvider` (frescura por `fetchedAt` local, deduplicación/upsert, cooldown en `?refresh=true`, flag `isStale`) y separar `/api/health/live` vs `/api/health/ready` sin despertar Neon `logsDb` si `LOG_TO_DB=false`.
+- [x] Endurecer índices/precisiones en `schema.prisma` (`Decimal(18,6)` en TNA, `Decimal(24,8)` en `anchorBalance`), `env.ts` productivo, `back/Dockerfile`, `docker-compose.yml` (`127.0.0.1`) y `.github/workflows/ci.yml`.
+
+#### 2.5.2. Seguridad, Auth, Resend, Cookies Web y Criptografía
+- [x] Integrar **Resend** vía puerto `IEmailSender`: verificación de email al registrarse, "Olvidé mi contraseña", cambio de contraseña autenticado e invitaciones `SHARED` (tokens 128-bit SHA-256).
+- [x] Revisar patrón de **Kinesia Center** e implementar cookie `HttpOnly; Secure; SameSite` para Refresh Token en Web (access token en memoria; `expo-secure-store` en nativo) + rotación atómica en `$transaction` sin falsos positivos post-logout.
+- [x] Separar `ForbiddenError` (`403`) de `UnauthorizedError` (`401`), añadir `maxLength` en passwords, rate limiters dedicados (`IP + email`), subir `scrypt` (`N >= 32768`, `maxmem` explícito) + anti-timing oracle, RBAC `OWNER`/`MEMBER` en `SHARED` y `deleteAccount` seguro (anonimizando `AccountDeletionRequest`/`GoalContribution` y transfiriendo `WORKSPACE_SHARED`).
+- [x] Validar UUIDs/rangos en Valibot + mapeo completo en `errorHandler.ts` (`P2023`/`P2025`/`P2003`/`SyntaxError`), y endurecer `AesGcmSecretCipher` (keyring `keyVersion` + AAD), `CronHttpGuard` (store anti-replay) y `redact.ts` (`Symbol`s Winston + profundidad ilimitada).
+
+#### 2.5.3. Refactor Hexagonal/DDD Estricto y Correcciones Financieras
+- [x] Completar `Entity<T>` para todos los agregados con ciclo de vida, Value Objects (`Percentage`, `ExchangeRate`, `DateAR`, `EncryptedSecret`), interfaces de repositorios y adaptadores Prisma en `core/src/infrastructure/repositories/` (sin `AppPrismaClient` en AppServices ni `prisma` exportado en `core/index.ts`).
+- [x] Implementar CRUD completo de cuentas + historial de ajustes/transferencias para balance real editable, FX canónico configurable por workspace (default `MEP`, `CRYPTO` para `USDT` con TNA, precio cacheado `ICryptoPriceProvider` para `BTC`/`ETH`).
+- [x] Convertir `GET /copilot` en lectura pura (aislando `PRIVATE_TO_OWNER` en `SHARED`), reparar las 3 `CoverageAlert` con variación FX 30d real, confirmación explícita de cambio de etapa (`POST /savings-plan/stage`), reset mensual a `0` en `FreeSpendingBudget` y fechas `YYYY-MM-DD` en UTC-3.
+
+#### 2.5.4. Mobile / Web: Balance Real Editable y Seguridad Cliente
+- [x] Des-hardcodear `cuentas.tsx`, `ingresos.tsx`, `libre.tsx`, `simulador.tsx` y `perfil.tsx` (editor `FIXED`/`HOURLY_POOL`, FX en vivo, edición de `SavingsPlan`, aportes a metas, `WorkspaceBar` global, estados loading/error y biometría en `AppState`).
+- [x] Conectar fallo de refresh en `apiClient` con `AuthContext`, añadir `AbortController` timeout, `RootErrorBoundary` y configurar `EXPO_PUBLIC_API_URL` HTTPS en `eas.json` / `app.config.ts`.
+
+#### 2.5.5. Suite de Tests Completa y Documentación Viva
+- [x] Cubrir entidades DDD, casos borde financieros y seguridad con unit tests (`tests/unit/`) y crear suite de integración real `tests/integration/phase2-flows.test.ts`.
+- [ ] Ejecutar migraciones Prisma y `pnpm test:integration` contra PostgreSQL (`:5437`) al encender Docker Desktop.
+- [x] Actualizar `docs/02`, `03`, `06`, `07` y `09` al cerrar los cambios (`AGENTS.md §5`).
+
+### Definition of Done (Fase 2.5)
+- `pnpm build`, `pnpm typecheck`, `pnpm test:unit` y `pnpm test:integration` (contra Postgres `:5437` con migraciones reales) en verde local y en CI.
+- Flujos completos de Auth + Resend + Cookie `HttpOnly` Web + RBAC `SHARED` + balance real editable funcionando en Expo Web y dispositivo móvil sin datos hardcodeados.
+
+---
+
+## Fase 3 — Conectores Híbridos (Binance, PPI) y Smart Import *(En Pausa)*
+
+> **Estado:** En pausa hasta cerrar Fase 2.5 e investigar qué APIs reales se encuentran disponibles para integrar.
 
 ### Objetivo y Valor Entregado
 Eliminar la carga manual repetitiva en brokers y billeteras mediante la arquitectura híbrida de 3 niveles: sincronización automática Read-Only con **Binance** y **PPI**, Cron HTTP amigable con Neon Free Tier y flujo de **Smart Import** (captura de pantalla, PDF o CSV) para **Mercado Pago, Cocos Capital y bancos**.

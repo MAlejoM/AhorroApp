@@ -6,6 +6,6 @@ export interface EncryptedPayload {
 }
 
 export interface ISecretCipher {
-  encrypt(plaintext: string): EncryptedPayload;
-  decrypt(payload: EncryptedPayload): string;
+  encrypt(plaintext: string, aad?: string): EncryptedPayload;
+  decrypt(payload: EncryptedPayload, aad?: string): string;
 }

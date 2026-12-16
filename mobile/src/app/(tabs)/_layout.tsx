@@ -1,11 +1,19 @@
 import { Redirect, Tabs } from 'expo-router';
-import { Text } from 'react-native';
+import { ActivityIndicator, Text, View } from 'react-native';
 import { useAuth } from '../../context/AuthContext';
 
 export default function TabsLayout() {
   const { user, loadingSession, biometricLocked } = useAuth();
 
-  if (!loadingSession && (!user || biometricLocked)) {
+  if (loadingSession) {
+    return (
+      <View className="flex-1 items-center justify-center bg-slate-50">
+        <ActivityIndicator size="large" color="#0f172a" />
+      </View>
+    );
+  }
+
+  if (!user || biometricLocked) {
     return <Redirect href="/" />;
   }
 

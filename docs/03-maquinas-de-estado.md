@@ -23,10 +23,13 @@ stateDiagram-v2
 | Origen | Evento / Método | Destino | Guardas / Invariantes | Efecto / Evento |
 |---|---|---|---|---|
 | `[*]` | `createWorkspace` | `Onboarding` | Todo workspace nace con plan inicial | `WorkspaceCreated` |
-| `Onboarding` | `configurePlan()` | `BuildingEmergencyFund` | La regla suma `100%` y meta de colchón > 0 | Activa seguimiento de meta líquida |
-| `BuildingEmergencyFund` | `evaluateProgress()` | `Diversifying` | Saldo líquido en cuentas FCI/Cash >= `targetEmergencyAmount` | Emite `EmergencyFundThresholdReached`; sugiere split 50% FCI / 50% USD |
-| `Diversifying` | `evaluateProgress()` | `WealthGrowth` | Colchón cubierto durante >= 3 meses consecutivos y flujo USD > 0 | Habilita objetivos de mediano/largo plazo |
-| `Diversifying` / `WealthGrowth` | `evaluateProgress()` | `BuildingEmergencyFund` | Retiro extraordinario deja reserva líquida < 80% de la meta | Alerta prioritaria de reconstrucción de colchón |
+| `Onboarding` | `configureRule()` | `BuildingEmergencyFund` | La regla suma `100%` y meta de colchón > 0 | Activa seguimiento de meta líquida |
+| `BuildingEmergencyFund` | `confirmSavingsPlanStage()` | `Diversifying` | Copiloto detecta cobertura >= meta (`suggestedNextStage` en lectura) y el `OWNER` confirma transición vía `POST /savings-plan/stage` | Emite `EmergencyFundThresholdReached`; habilita split FCI / USD |
+| `Diversifying` | `confirmSavingsPlanStage()` | `WealthGrowth` | Colchón cubierto y confirmación explícita del `OWNER` | Habilita objetivos de mediano/largo plazo |
+| `Diversifying` / `WealthGrowth` | `confirmSavingsPlanStage()` | `BuildingEmergencyFund` | Reserva líquida < 80% de la meta y confirmación del usuario | Alerta prioritaria de reconstrucción de colchón |
+
+> [!NOTE]
+> `GET /api/workspaces/:workspaceId/copilot` es estrictamente de solo lectura: calcula `suggestedNextStage` sin mutar `SavingsPlan.stage` en base de datos hasta que el usuario confirma por `POST /api/workspaces/:workspaceId/savings-plan/stage`.
 
 ---
 
@@ -140,8 +143,8 @@ stateDiagram-v2
 ```
 
 ### Reglas e Invariantes
-- Token de invitación único con hash SHA-256 almacenado y expiración por defecto de **72 horas**.
-- Al pasar a `Accepted`, crea el `WorkspaceMembership` verificando que el usuario aceptante esté autenticado y que coincida el email invitado (o código de enlace validado).
+- Token de invitación aleatorio criptográfico (128 bits) almacenado únicamente como hash SHA-256 (`tokenHash`), con expiración por defecto de **72 horas**; solo el `OWNER` del workspace puede emitir o revocar invitaciones.
+- Al pasar a `Accepted`, crea el `WorkspaceMembership` verificando que el usuario aceptante esté autenticado y que su email coincida con `invitedEmail`.
 
 ---
 
@@ -160,10 +163,16 @@ stateDiagram-v2
 ```
 
 ### Reglas e Invariantes
-1. Al pasar a `Requested`: exige re-autenticación reciente (password o biometría verificada en sesión), revoca de inmediato todos los `RefreshToken` y desconecta todas las `ConnectorConnection`.
+1. Al pasar a `Requested`: exige re-autenticación por contraseña, revoca de inmediato todos los `RefreshToken` (`revokedReason = ACCOUNT_DELETED`) y desconecta futuras `ConnectorConnection`.
 2. Durante `Purging`:
-   - Elimina secretos cifrados de conectores.
-   - Elimina archivos del usuario en Cloudflare R2.
-   - Si el usuario era único `OWNER` de un `Workspace SHARED`, transfiere o cierra el espacio según confirmación previa.
-   - Borra datos personales (`email`, `name`, `passwordHash`) dejando únicamente trazas anónimas no identificables si existieran logs de auditoría técnica sin PII.
-3. Al llegar a `Completed`, envía confirmación final si el email aún estaba pendiente en memoria transitoria y cierra la sesión en el dispositivo.
+   - Si el usuario tenía cuentas `WORKSPACE_SHARED` en un espacio compartido con otro miembro activo, transfiere la titularidad operativa (`ownerUserId`) a un miembro restante.
+   - Si no quedan otros miembros en un workspace `SHARED`, se eliminan sus registros asociados; los aportes históricos previos (`GoalContribution`) y el registro `AccountDeletionRequest` conservan trazabilidad anónima con `userId = null` (`onDelete: SetNull`).
+   - Elimina credenciales, `AuthActionToken`, sesiones y al usuario (`users` row deleted) dejando trazabilidad auditable sin PII.
+3. Al llegar a `Completed`, limpia la cookie `ahorro_rt` en Web y fuerza el cierre de sesión local en el dispositivo.
+
+---
+
+## 7. Sesiones (`RefreshToken`) y Tokens de Acción (`AuthActionToken`)
+
+- **Rotación de `RefreshToken`:** cada token pertenece a un `familyId` con hash SHA-256 en base de datos y fecha de expiración. Al rotar con `POST /api/auth/refresh`, la operación ocurre dentro de una transacción atómica (`$transaction`) marcando el token previo con `revokedReason = 'ROTATED'`. Si se detecta reutilización de un token ya rotado, se revoca toda la familia (`REUSE_DETECTED`) y se responde `401`. Al cerrar sesión (`POST /api/auth/logout`) o cambiar contraseña (`PASSWORD_CHANGE`), se revoca explícitamente.
+- **Tokens efímeros (`AuthActionToken`):** propósitos `EMAIL_VERIFY` (24h) y `PASSWORD_RESET` (1h), emitidos por `IEmailSender`, almacenados con hash SHA-256 y marcados `consumedAt` de un solo uso al validarse.

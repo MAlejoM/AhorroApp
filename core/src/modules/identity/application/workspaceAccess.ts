@@ -1,5 +1,5 @@
 import type { AppPrismaClient } from '../../../infrastructure/prisma/client';
-import { NotFoundError, UnauthorizedError } from '../../../shared-kernel/Errors';
+import { ForbiddenError, NotFoundError } from '../../../shared-kernel/Errors';
 
 export async function assertWorkspaceAccess(
   prisma: AppPrismaClient,
@@ -20,7 +20,7 @@ export async function assertWorkspaceAccess(
     if (!exists) {
       throw new NotFoundError('Workspace no encontrado', 'WORKSPACE_NOT_FOUND');
     }
-    throw new UnauthorizedError('No tenes acceso a este workspace', 'WORKSPACE_ACCESS_DENIED');
+    throw new ForbiddenError('No tenes acceso a este workspace', 'WORKSPACE_ACCESS_DENIED');
   }
 
   return membership;

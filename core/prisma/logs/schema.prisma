@@ -1,0 +1,37 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../../../node_modules/.prisma/logs-client"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("LOGS_DATABASE_URL")
+  directUrl = env("LOGS_DIRECT_URL")
+}
+
+model AppLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  level     String   @db.VarChar(16)
+  context   String   @db.VarChar(120)
+  message   String
+  metaJson  Json?    @map("meta_json")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([createdAt])
+  @@index([level, createdAt])
+  @@map("app_logs")
+}
+
+model HttpRequestLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  method     String   @db.VarChar(12)
+  path       String   @db.VarChar(255)
+  statusCode Int      @map("status_code")
+  durationMs Int      @map("duration_ms")
+  userId     String?  @map("user_id") @db.Uuid
+  ipHash     String?  @map("ip_hash") @db.VarChar(64)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([createdAt])
+  @@map("http_request_logs")
+}

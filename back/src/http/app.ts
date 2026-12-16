@@ -20,9 +20,11 @@ export interface AppDependencies {
   healthChecker: IHealthChecker;
   logger: ILogger;
   cronSecret: string;
+  cookieSecret?: string;
+  refreshTtlDays?: number;
   corsOrigins: string[];
   isProduction: boolean;
-  trustProxy: boolean;
+  trustProxy: boolean | number;
   globalRateLimitMax: number;
   skipLogPaths: string[];
   nowSecondsFn?: () => number;
@@ -37,8 +39,10 @@ export interface AppDependencies {
 export function createApp(deps: AppDependencies): Express {
   const app = express();
 
-  if (deps.trustProxy) {
-    app.set('trust proxy', 1);
+  const trustProxyHops =
+    typeof deps.trustProxy === 'number' ? deps.trustProxy : deps.trustProxy ? 1 : 0;
+  if (trustProxyHops > 0) {
+    app.set('trust proxy', trustProxyHops);
   }
 
   app.use(helmet());
@@ -57,7 +61,17 @@ export function createApp(deps: AppDependencies): Express {
 
   app.use(
     express.json({
-      limit: '2mb',
+      limit: '512kb',
+      verify: (req, _res, buf) => {
+        (req as RequestWithRawBody).rawBody = buf.toString('utf8');
+      },
+    }),
+  );
+
+  app.use(
+    express.text({
+      type: ['text/*', 'application/x-www-form-urlencoded'],
+      limit: '256kb',
       verify: (req, _res, buf) => {
         (req as RequestWithRawBody).rawBody = buf.toString('utf8');
       },
@@ -77,6 +91,10 @@ export function createApp(deps: AppDependencies): Express {
     createApiRouter({
       healthChecker: deps.healthChecker,
       cronSecret: deps.cronSecret,
+      cookieSecret: deps.cookieSecret,
+      isProduction: deps.isProduction,
+      corsOrigins: deps.corsOrigins,
+      refreshTtlDays: deps.refreshTtlDays,
       nowSecondsFn: deps.nowSecondsFn,
       loginRateLimitMax: deps.loginRateLimitMax,
       jwtProvider: deps.jwtProvider,

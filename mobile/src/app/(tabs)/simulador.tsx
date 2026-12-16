@@ -1,34 +1,70 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { calculateCompoundProjection } from '@ahorroapp/shared';
+import {
+  calculateCompoundProjection,
+  type FxRateDTO,
+  type SavingsPlanDTO,
+} from '@ahorroapp/shared';
 import { CompoundChartSvg } from '../../components/CompoundChartSvg';
+import { WorkspaceBar } from '../../components/WorkspaceBar';
+import { useAuth } from '../../context/AuthContext';
+import { apiRequest } from '../../lib/apiClient';
+import { normalizeDecimalInput, parseSafeFloat } from '../../lib/format';
+import { useApi } from '../../lib/useApi';
 
 export default function SimulatorTab() {
-  const [hours, setHours] = useState('37.5');
-  const [netHourlyUsd, setNetHourlyUsd] = useState('17.88');
-  const [fxRate, setFxRate] = useState('1618');
+  const { activeWorkspace } = useAuth();
+  const [hours, setHours] = useState('35');
+  const [netHourlyUsd, setNetHourlyUsd] = useState('18');
+  const [fxRate, setFxRate] = useState('1400');
   const [savingsPct, setSavingsPct] = useState('65');
   const [tnaPct, setTnaPct] = useState('26');
   const [initialBalance, setInitialBalance] = useState('0');
   const [months, setMonths] = useState<number>(12);
 
+  const fetchDefaults = useCallback(
+    async (signal: AbortSignal) => {
+      if (!activeWorkspace) return null;
+      const [planRes, fxRes] = await Promise.all([
+        apiRequest<{ plan: SavingsPlanDTO }>(`/api/workspaces/${activeWorkspace.id}/savings-plan`, {
+          signal,
+        }),
+        apiRequest<{ rates: FxRateDTO[] }>('/api/fx/latest', { signal }),
+      ]);
+      return { plan: planRes.plan, rates: fxRes.rates };
+    },
+    [activeWorkspace],
+  );
+
+  const { data } = useApi(fetchDefaults);
+
+  useEffect(() => {
+    if (!data) return;
+    setSavingsPct(data.plan.rule.savingsPct);
+    const fxType = activeWorkspace?.canonicalFxRateType ?? 'MEP';
+    const match = data.rates.find((r) => r.rateType === fxType) ?? data.rates[0];
+    if (match) {
+      setFxRate(Number.parseFloat(match.sellRate).toFixed(2));
+    }
+  }, [data, activeWorkspace?.canonicalFxRateType]);
+
   const monthlyContributionArs = useMemo(() => {
-    const h = Number.parseFloat(hours) || 0;
-    const rate = Number.parseFloat(netHourlyUsd) || 0;
-    const fx = Number.parseFloat(fxRate) || 0;
-    const pct = Number.parseFloat(savingsPct) || 0;
+    const h = parseSafeFloat(hours);
+    const rate = parseSafeFloat(netHourlyUsd);
+    const fx = parseSafeFloat(fxRate);
+    const pct = parseSafeFloat(savingsPct);
     return ((h * rate * fx * pct) / 100).toFixed(2);
   }, [hours, netHourlyUsd, fxRate, savingsPct]);
 
   const projection = useMemo(
     () =>
       calculateCompoundProjection({
-        initialBalance: initialBalance || '0',
+        initialBalance: normalizeDecimalInput(initialBalance) || '0',
         monthlyContribution: monthlyContributionArs,
-        annualNominalRatePct: tnaPct || '0',
+        annualNominalRatePct: normalizeDecimalInput(tnaPct) || '0',
         months,
-        fxRate: fxRate || '1',
+        fxRate: normalizeDecimalInput(fxRate) || '1',
       }),
     [initialBalance, monthlyContributionArs, tnaPct, months, fxRate],
   );
@@ -37,7 +73,7 @@ export default function SimulatorTab() {
     <SafeAreaView className="flex-1 bg-slate-50">
       <ScrollView contentContainerClassName="px-5 py-6 gap-5 max-w-2xl w-full self-center">
         <View className="gap-1">
-          <Text className="text-2xl font-bold text-slate-900">Simulador Interactivo</Text>
+          <WorkspaceBar title="Simulador Interactivo" />
           <Text className="text-xs text-slate-600">
             Proyeccion de interes compuesto FCI ({projection.effectiveMonthlyRatePct}% efectivo mensual)
           </Text>

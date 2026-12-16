@@ -1,15 +1,16 @@
 import * as v from 'valibot';
 
-const DecimalStrSchema = v.pipe(v.string(), v.regex(/^\d+(\.\d{1,2})?$/, 'Monto invalido'));
+const POSITIVE_FIAT_REGEX = /^(?!0+(\.0+)?$)\d{1,12}(\.\d{1,2})?$/;
+const NON_NEGATIVE_FIAT_REGEX = /^\d{1,12}(\.\d{1,2})?$/;
 
 export const AddQuickExpenseSchema = v.object({
-  amount: DecimalStrSchema,
+  amount: v.pipe(v.string(), v.regex(POSITIVE_FIAT_REGEX, 'Monto invalido')),
   label: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(60))),
-  occurredAt: v.optional(v.string()),
+  occurredAt: v.optional(v.pipe(v.string(), v.maxLength(40))),
 });
 
 export const ReconcileFreeSpendingSchema = v.object({
-  actualRemainingAmount: DecimalStrSchema,
+  actualRemainingAmount: v.pipe(v.string(), v.regex(NON_NEGATIVE_FIAT_REGEX, 'Monto invalido')),
   note: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(80))),
 });
 

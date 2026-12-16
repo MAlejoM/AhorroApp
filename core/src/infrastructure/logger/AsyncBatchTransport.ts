@@ -31,6 +31,7 @@ export class AsyncBatchTransport extends Transport {
   private timer: NodeJS.Timeout | null = null;
   private flushing = false;
   private isShutDown = false;
+  private consecutiveFailures = 0;
 
   constructor(opts: AsyncBatchTransportOptions) {
     super(opts);
@@ -89,6 +90,19 @@ export class AsyncBatchTransport extends Transport {
     this.timer.unref();
   }
 
+  private scheduleFlushWithBackoff(): void {
+    if (this.timer || this.isShutDown || this.buffer.length === 0) {
+      return;
+    }
+    const exponent = Math.min(this.consecutiveFailures, 5);
+    const delayMs = this.flushIntervalMs * Math.pow(2, exponent);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.flush();
+    }, delayMs);
+    this.timer.unref();
+  }
+
   public async flush(): Promise<void> {
     if (this.flushing || this.buffer.length === 0) {
       return;
@@ -106,14 +120,20 @@ export class AsyncBatchTransport extends Transport {
       await this.logsPrisma.appLog.createMany({
         data: batch,
       });
+      this.consecutiveFailures = 0;
     } catch (error) {
-      // Fallback silencioso a stderr para no bloquear el loop ni perder trazas criticas
-      const reason = error instanceof Error ? error.message : 'Unknown logs DB error';
-      process.stderr.write(`[AsyncBatchTransport] Failed to persist ${batch.length} logs: ${reason}\n`);
+      this.consecutiveFailures += 1;
+      const reason =
+        error instanceof Error ? error.name : 'Unknown logs DB error';
+      process.stderr.write(
+        `[AsyncBatchTransport] Failed to persist ${batch.length} logs (${reason}, attempt ${this.consecutiveFailures})\n`,
+      );
     } finally {
       this.flushing = false;
       if (this.buffer.length > 0 && !this.isShutDown) {
-        if (this.buffer.length >= this.batchSize) {
+        if (this.consecutiveFailures > 0) {
+          this.scheduleFlushWithBackoff();
+        } else if (this.buffer.length >= this.batchSize) {
           void this.flush();
         } else {
           this.scheduleFlushIfNeeded();

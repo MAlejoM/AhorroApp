@@ -20,6 +20,12 @@ export class UnauthorizedError extends DomainError {
   }
 }
 
+export class ForbiddenError extends DomainError {
+  constructor(message = 'Acceso denegado', code = 'FORBIDDEN') {
+    super(message, code);
+  }
+}
+
 export class NotFoundError extends DomainError {
   constructor(message = 'Recurso no encontrado', code = 'NOT_FOUND') {
     super(message, code);

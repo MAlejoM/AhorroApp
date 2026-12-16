@@ -1,174 +1,287 @@
-import type {
-  AuthResponseDTO,
-  DeleteAccountInput,
-  LoginInput,
-  RefreshTokenInput,
-  RegisterInput,
-  UserProfileDTO,
-  WorkspaceSummaryDTO,
+import crypto from 'node:crypto';
+import {
+  ChangePasswordSchema,
+  DeleteAccountSchema,
+  ForgotPasswordSchema,
+  LoginSchema,
+  RefreshTokenSchema,
+  RegisterSchema,
+  ResetPasswordSchema,
+  UpdateBiometricsSchema,
+  VerifyEmailSchema,
+  type AuthResponseDTO,
+  type ChangePasswordInput,
+  type DeleteAccountInput,
+  type ForgotPasswordInput,
+  type LoginInput,
+  type RefreshTokenInput,
+  type RegisterInput,
+  type ResetPasswordInput,
+  type UserProfileDTO,
+  type VerifyEmailInput,
+  type WorkspaceSummaryDTO,
 } from '@ahorroapp/shared';
-import type { AppPrismaClient } from '../../../infrastructure/prisma/client';
+import type { IEmailSender } from '../../../infrastructure/email/IEmailSender';
+import { NoopEmailSender } from '../../../infrastructure/email/NoopEmailSender';
 import type { IJwtProvider } from '../../../infrastructure/security/IJwtProvider';
 import type { IPasswordHasher } from '../../../infrastructure/security/IPasswordHasher';
 import { NotFoundError, UnauthorizedError, ValidationError } from '../../../shared-kernel/Errors';
+import { validateInput } from '../../../shared-kernel/validateInput';
+import type { IIdentityRepository } from '../domain/IIdentityRepository';
 
-const REFRESH_TTL_DAYS = 30;
+const DEFAULT_REFRESH_TTL_DAYS = 30;
+const EMAIL_VERIFY_TTL_HOURS = 24;
+const PASSWORD_RESET_TTL_MINUTES = 30;
+const MAX_FAILED_LOGIN_ATTEMPTS = 5;
+const LOGIN_LOCK_MINUTES = 15;
+
+function sha256Hex(raw: string): string {
+  return crypto.createHash('sha256').update(raw).digest('hex');
+}
 
 export class AuthAppService {
-  private readonly prisma: AppPrismaClient;
+  private readonly identityRepo: IIdentityRepository;
   private readonly passwordHasher: IPasswordHasher;
   private readonly jwtProvider: IJwtProvider;
+  private readonly emailSender: IEmailSender;
+  private readonly refreshTtlDays: number;
+  private dummyHashPromise: Promise<string> | null = null;
 
   constructor(
-    prisma: AppPrismaClient,
+    identityRepo: IIdentityRepository,
     passwordHasher: IPasswordHasher,
     jwtProvider: IJwtProvider,
+    emailSender: IEmailSender = new NoopEmailSender(),
+    refreshTtlDays = DEFAULT_REFRESH_TTL_DAYS,
   ) {
-    this.prisma = prisma;
+    this.identityRepo = identityRepo;
     this.passwordHasher = passwordHasher;
     this.jwtProvider = jwtProvider;
+    this.emailSender = emailSender;
+    this.refreshTtlDays = refreshTtlDays;
   }
 
-  public async register(input: RegisterInput): Promise<AuthResponseDTO> {
-    const email = input.email.toLowerCase();
-    const existing = await this.prisma.user.findUnique({ where: { email } });
+  public async register(rawInput: RegisterInput): Promise<AuthResponseDTO> {
+    const input = validateInput(RegisterSchema, rawInput);
+    const email = input.email.trim().toLowerCase();
+    const existing = await this.identityRepo.findUserByEmail(email);
     if (existing) {
       throw new ValidationError('Ya existe una cuenta registrada con ese email', 'EMAIL_ALREADY_EXISTS');
     }
 
     const passwordHash = await this.passwordHasher.hash(input.password);
     const baseCurrency = input.baseCurrency ?? 'ARS';
+    const rawVerifyToken = crypto.randomBytes(16).toString('hex');
+    const verifyTokenHash = sha256Hex(rawVerifyToken);
+    const verifyExpiresAt = new Date(Date.now() + EMAIL_VERIFY_TTL_HOURS * 3600 * 1000);
 
-    const created = await this.prisma.$transaction(async (tx) => {
-      const user = await tx.user.create({
-        data: {
-          email,
-          passwordHash,
-          displayName: input.displayName,
-          status: 'ACTIVE',
-        },
-      });
-
-      const workspace = await tx.workspace.create({
-        data: {
-          name: 'Personal',
-          type: 'PERSONAL',
-          baseCurrency,
-        },
-      });
-
-      await tx.workspaceMembership.create({
-        data: {
-          workspaceId: workspace.id,
-          userId: user.id,
-          role: 'OWNER',
-        },
-      });
-
-      const plan = await tx.savingsPlan.create({
-        data: {
-          workspaceId: workspace.id,
-          stage: 'ONBOARDING',
-          targetEmergencyMonths: 6,
-          fixedExpensesReference: '0.00',
-          currency: baseCurrency,
-        },
-      });
-
-      await tx.allocationRule.create({
-        data: {
-          savingsPlanId: plan.id,
-          name: 'Regla 20/15/65 inicial',
-          fixedPct: '20.00',
-          freeSpendingPct: '15.00',
-          savingsPct: '65.00',
-          emergencyShareOfSavingsPct: '100.00',
-          usdShareOfSavingsPct: '0.00',
-          isActive: true,
-        },
-      });
-
-      return { user, workspace };
+    const user = await this.identityRepo.registerUserWithPersonalWorkspace({
+      email,
+      passwordHash,
+      displayName: input.displayName,
+      baseCurrency,
+      verifyTokenHash,
+      verifyExpiresAt,
     });
 
-    return this.issueSessionTokens(created.user.id, created.user.email, undefined);
+    await this.emailSender.sendEmailVerification({
+      to: user.email,
+      displayName: user.displayName,
+      verificationToken: rawVerifyToken,
+    });
+
+    return this.issueSessionTokens(user.id, user.email, undefined);
   }
 
-  public async login(input: LoginInput): Promise<AuthResponseDTO> {
-    const email = input.email.toLowerCase();
-    const user = await this.prisma.user.findUnique({ where: { email } });
+  public async login(rawInput: LoginInput): Promise<AuthResponseDTO> {
+    const input = validateInput(LoginSchema, rawInput);
+    const email = input.email.trim().toLowerCase();
+    const user = await this.identityRepo.findUserByEmail(email);
 
     if (!user || user.status !== 'ACTIVE') {
+      await this.verifyAgainstDummyHash(input.password);
       throw new UnauthorizedError('Credenciales invalidas', 'INVALID_CREDENTIALS');
+    }
+
+    const now = new Date();
+    if (user.lockedUntil && user.lockedUntil > now) {
+      throw new UnauthorizedError(
+        'Cuenta bloqueada temporalmente por intentos fallidos',
+        'ACCOUNT_LOCKED',
+      );
     }
 
     const valid = await this.passwordHasher.verify(input.password, user.passwordHash);
     if (!valid) {
+      const nextAttempts = user.failedLoginAttempts + 1;
+      const shouldLock = nextAttempts >= MAX_FAILED_LOGIN_ATTEMPTS;
+      await this.identityRepo.recordFailedLogin(
+        user.id,
+        nextAttempts,
+        shouldLock ? new Date(Date.now() + LOGIN_LOCK_MINUTES * 60 * 1000) : null,
+      );
       throw new UnauthorizedError('Credenciales invalidas', 'INVALID_CREDENTIALS');
     }
 
-    if (this.passwordHasher.needsRehash(user.passwordHash)) {
-      const updatedHash = await this.passwordHasher.hash(input.password);
-      await this.prisma.user.update({
-        where: { id: user.id },
-        data: { passwordHash: updatedHash },
-      });
+    if (
+      user.failedLoginAttempts > 0 ||
+      user.lockedUntil !== null ||
+      this.passwordHasher.needsRehash(user.passwordHash)
+    ) {
+      const updatedHash = this.passwordHasher.needsRehash(user.passwordHash)
+        ? await this.passwordHasher.hash(input.password)
+        : undefined;
+      await this.identityRepo.resetLoginSecurityState(user.id, updatedHash);
     }
 
     return this.issueSessionTokens(user.id, user.email, input.deviceLabel);
   }
 
-  public async refresh(input: RefreshTokenInput): Promise<AuthResponseDTO> {
+  public async refresh(rawInput: RefreshTokenInput): Promise<AuthResponseDTO> {
+    const input = validateInput(RefreshTokenSchema, rawInput);
+    if (!input.refreshToken) {
+      throw new UnauthorizedError('Refresh token requerido', 'INVALID_REFRESH_TOKEN');
+    }
+
     const tokenHash = this.jwtProvider.hashRefreshToken(input.refreshToken);
-    const stored = await this.prisma.refreshToken.findUnique({
-      where: { tokenHash },
-      include: { user: true },
+    const now = new Date();
+    const { rawToken, tokenHash: nextTokenHash } = this.jwtProvider.generateRefreshToken();
+    const nextExpiresAt = new Date(now.getTime() + this.refreshTtlDays * 24 * 60 * 60 * 1000);
+
+    const outcome = await this.identityRepo.rotateRefreshTokenAtomic({
+      tokenHash,
+      nextTokenHash,
+      nextExpiresAt,
+      now,
     });
 
-    if (!stored || stored.revokedAt !== null || stored.expiresAt <= new Date()) {
-      // Deteccion de reuso: si un token ya revocado vuelve a usarse, revocamos todas las sesiones
-      if (stored?.revokedAt !== null && stored?.userId) {
-        await this.prisma.refreshToken.updateMany({
-          where: { userId: stored.userId, revokedAt: null },
-          data: { revokedAt: new Date() },
-        });
-      }
+    if (outcome.status === 'INACTIVE') {
+      throw new UnauthorizedError('Cuenta no activa', 'ACCOUNT_INACTIVE');
+    }
+    if (outcome.status !== 'OK') {
       throw new UnauthorizedError('Refresh token invalido o expirado', 'INVALID_REFRESH_TOKEN');
     }
 
-    if (stored.user.status !== 'ACTIVE') {
-      throw new UnauthorizedError('Cuenta no activa', 'ACCOUNT_INACTIVE');
-    }
-
-    await this.prisma.refreshToken.update({
-      where: { id: stored.id },
-      data: { revokedAt: new Date() },
+    const accessToken = this.jwtProvider.signAccessToken({
+      sub: outcome.userId,
+      email: outcome.email,
     });
-
-    return this.issueSessionTokens(stored.user.id, stored.user.email, stored.deviceLabel ?? undefined);
+    const profile = await this.getProfile(outcome.userId);
+    return {
+      accessToken,
+      refreshToken: rawToken,
+      user: profile.user,
+      workspaces: profile.workspaces,
+    };
   }
 
-  public async logout(input: RefreshTokenInput): Promise<void> {
+  public async logout(rawInput: RefreshTokenInput): Promise<void> {
+    const input = validateInput(RefreshTokenSchema, rawInput);
+    if (!input.refreshToken) {
+      return;
+    }
     const tokenHash = this.jwtProvider.hashRefreshToken(input.refreshToken);
-    await this.prisma.refreshToken.updateMany({
-      where: { tokenHash, revokedAt: null },
-      data: { revokedAt: new Date() },
+    await this.identityRepo.revokeRefreshTokenByHash(tokenHash, 'LOGOUT', new Date());
+  }
+
+  public async verifyEmail(rawInput: VerifyEmailInput): Promise<void> {
+    const input = validateInput(VerifyEmailSchema, rawInput);
+    const ok = await this.identityRepo.consumeEmailVerificationToken(
+      sha256Hex(input.token.trim()),
+      new Date(),
+    );
+    if (!ok) {
+      throw new ValidationError(
+        'Token de verificacion invalido o expirado',
+        'INVALID_VERIFICATION_TOKEN',
+      );
+    }
+  }
+
+  public async resendVerificationEmail(userId: string): Promise<void> {
+    const user = await this.identityRepo.findUserById(userId);
+    if (!user || user.status !== 'ACTIVE') {
+      throw new NotFoundError('Usuario no encontrado', 'USER_NOT_FOUND');
+    }
+    if (user.emailVerifiedAt) {
+      return;
+    }
+
+    const rawToken = crypto.randomBytes(16).toString('hex');
+    await this.identityRepo.createActionToken({
+      userId: user.id,
+      purpose: 'EMAIL_VERIFY',
+      tokenHash: sha256Hex(rawToken),
+      expiresAt: new Date(Date.now() + EMAIL_VERIFY_TTL_HOURS * 3600 * 1000),
     });
+
+    await this.emailSender.sendEmailVerification({
+      to: user.email,
+      displayName: user.displayName,
+      verificationToken: rawToken,
+    });
+  }
+
+  public async forgotPassword(rawInput: ForgotPasswordInput): Promise<void> {
+    const input = validateInput(ForgotPasswordSchema, rawInput);
+    const email = input.email.trim().toLowerCase();
+    const user = await this.identityRepo.findUserByEmail(email);
+    if (!user || user.status !== 'ACTIVE') {
+      return;
+    }
+
+    const rawToken = crypto.randomBytes(16).toString('hex');
+    await this.identityRepo.createActionToken({
+      userId: user.id,
+      purpose: 'PASSWORD_RESET',
+      tokenHash: sha256Hex(rawToken),
+      expiresAt: new Date(Date.now() + PASSWORD_RESET_TTL_MINUTES * 60 * 1000),
+    });
+
+    await this.emailSender.sendPasswordReset({
+      to: user.email,
+      displayName: user.displayName,
+      resetToken: rawToken,
+    });
+  }
+
+  public async resetPassword(rawInput: ResetPasswordInput): Promise<void> {
+    const input = validateInput(ResetPasswordSchema, rawInput);
+    const newHash = await this.passwordHasher.hash(input.newPassword);
+    const ok = await this.identityRepo.consumePasswordResetToken(
+      sha256Hex(input.token.trim()),
+      newHash,
+      new Date(),
+    );
+    if (!ok) {
+      throw new ValidationError('Token de recuperacion invalido o expirado', 'INVALID_RESET_TOKEN');
+    }
+  }
+
+  public async changePassword(userId: string, rawInput: ChangePasswordInput): Promise<void> {
+    const input = validateInput(ChangePasswordSchema, rawInput);
+    const user = await this.identityRepo.findUserById(userId);
+    if (!user || user.status !== 'ACTIVE') {
+      throw new NotFoundError('Usuario no encontrado', 'USER_NOT_FOUND');
+    }
+
+    const valid = await this.passwordHasher.verify(input.currentPassword, user.passwordHash);
+    if (!valid) {
+      throw new UnauthorizedError('Contrasena actual incorrecta', 'INVALID_PASSWORD');
+    }
+
+    const newHash = await this.passwordHasher.hash(input.newPassword);
+    await this.identityRepo.updatePasswordAndRevokeSessions(user.id, newHash, new Date());
   }
 
   public async getProfile(userId: string): Promise<{
     user: UserProfileDTO;
     workspaces: WorkspaceSummaryDTO[];
   }> {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      include: {
-        memberships: {
-          include: { workspace: true },
-          orderBy: { joinedAt: 'asc' },
-        },
-      },
-    });
+    const [user, memberships] = await Promise.all([
+      this.identityRepo.findUserById(userId),
+      this.identityRepo.listUserMemberships(userId),
+    ]);
 
     if (!user || user.status !== 'ACTIVE') {
       throw new NotFoundError('Usuario no encontrado', 'USER_NOT_FOUND');
@@ -180,91 +293,66 @@ export class AuthAppService {
         email: user.email,
         displayName: user.displayName,
         biometricsEnabled: user.biometricsEnabled,
+        emailVerified: user.emailVerifiedAt !== null,
         createdAt: user.createdAt.toISOString(),
       },
-      workspaces: user.memberships.map((m) => ({
+      workspaces: memberships.map((m) => ({
         id: m.workspace.id,
         name: m.workspace.name,
         type: m.workspace.type,
         baseCurrency: m.workspace.baseCurrency === 'USD' ? 'USD' : 'ARS',
         role: m.role,
+        canonicalFxRateType: m.workspace.canonicalFxRateType,
       })),
     };
   }
 
-  /**
-   * Eliminacion de cuenta in-app obligatoria para App Store y Play Store.
-   */
-  public async deleteAccount(userId: string, input: DeleteAccountInput): Promise<void> {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      include: {
-        memberships: {
-          include: {
-            workspace: {
-              include: { memberships: true },
-            },
-          },
-        },
-      },
-    });
-
-    if (!user || user.status !== 'ACTIVE') {
+  public async deleteAccount(userId: string, rawInput: DeleteAccountInput): Promise<void> {
+    const input = validateInput(DeleteAccountSchema, rawInput);
+    const precheck = await this.identityRepo.findUserById(userId);
+    if (!precheck || precheck.status !== 'ACTIVE') {
       throw new NotFoundError('Usuario no encontrado', 'USER_NOT_FOUND');
     }
 
-    const validPassword = await this.passwordHasher.verify(input.password, user.passwordHash);
+    const validPassword = await this.passwordHasher.verify(input.password, precheck.passwordHash);
     if (!validPassword) {
       throw new UnauthorizedError('Contrasena incorrecta', 'INVALID_PASSWORD');
     }
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.accountDeletionRequest.create({
-        data: {
-          userId: user.id,
-          status: 'COMPLETED',
-          completedAt: new Date(),
-        },
-      });
-
-      await tx.refreshToken.updateMany({
-        where: { userId: user.id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-
-      // Borramos workspaces donde era el unico miembro (incluye PERSONAL)
-      for (const membership of user.memberships) {
-        const remainingMembers = membership.workspace.memberships.filter((m) => m.userId !== user.id);
-        if (remainingMembers.length === 0) {
-          await tx.workspace.delete({ where: { id: membership.workspaceId } });
-        } else if (membership.role === 'OWNER') {
-          const nextOwner = remainingMembers[0];
-          if (nextOwner) {
-            await tx.workspaceMembership.update({
-              where: { id: nextOwner.id },
-              data: { role: 'OWNER' },
-            });
-          }
-        }
-      }
-
-      await tx.financialAccount.deleteMany({ where: { ownerUserId: user.id } });
-      await tx.user.delete({ where: { id: user.id } });
-    });
+    const deleted = await this.identityRepo.deleteAccountSafely(
+      userId,
+      sha256Hex(precheck.email.toLowerCase()),
+      new Date(),
+    );
+    if (!deleted) {
+      throw new NotFoundError('Usuario no encontrado', 'USER_NOT_FOUND');
+    }
   }
 
   public async setBiometricsEnabled(userId: string, enabled: boolean): Promise<UserProfileDTO> {
-    const updated = await this.prisma.user.update({
-      where: { id: userId },
-      data: { biometricsEnabled: enabled },
-    });
+    validateInput(UpdateBiometricsSchema, { enabled });
+    const existing = await this.identityRepo.findUserById(userId);
+    if (!existing || existing.status !== 'ACTIVE') {
+      throw new NotFoundError('Usuario no encontrado', 'USER_NOT_FOUND');
+    }
+
+    const updated = await this.identityRepo.updateBiometricsEnabled(userId, enabled);
     return {
       id: updated.id,
       email: updated.email,
       displayName: updated.displayName,
       biometricsEnabled: updated.biometricsEnabled,
+      emailVerified: updated.emailVerifiedAt !== null,
       createdAt: updated.createdAt.toISOString(),
     };
+  }
+
+  private async verifyAgainstDummyHash(password: string): Promise<void> {
+    if (!this.dummyHashPromise) {
+      this.dummyHashPromise = this.passwordHasher.hash('ahorroapp-dummy-timing-guard');
+    }
+    const dummyHash = await this.dummyHashPromise;
+    await this.passwordHasher.verify(password, dummyHash);
   }
 
   private async issueSessionTokens(
@@ -274,15 +362,13 @@ export class AuthAppService {
   ): Promise<AuthResponseDTO> {
     const accessToken = this.jwtProvider.signAccessToken({ sub: userId, email });
     const { rawToken, tokenHash } = this.jwtProvider.generateRefreshToken();
-    const expiresAt = new Date(Date.now() + REFRESH_TTL_DAYS * 24 * 60 * 60 * 1000);
+    const expiresAt = new Date(Date.now() + this.refreshTtlDays * 24 * 60 * 60 * 1000);
 
-    await this.prisma.refreshToken.create({
-      data: {
-        userId,
-        tokenHash,
-        deviceLabel: deviceLabel ?? null,
-        expiresAt,
-      },
+    await this.identityRepo.createRefreshToken({
+      userId,
+      tokenHash,
+      deviceLabel: deviceLabel ?? null,
+      expiresAt,
     });
 
     const profile = await this.getProfile(userId);

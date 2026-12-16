@@ -85,7 +85,7 @@ Todos los Value Objects son **inmutables** y validan sus invariantes en el const
    - Propiedades: `baseCurrency`, `quoteCurrency`, `rate` (> 0), `source` (`OFICIAL`, `MEP`, `CCL`, `CRYPTO`, `MANUAL`), `observedAt`.
    - Método: `convert(money: Money): Money`.
 4. **`DateAR`**:
-   - Encapsula fechas calendario y cierres mensuales en zona horaria fija `America/Argentina/Buenos_Aires`.
+   - Encapsula fechas calendario y cierres mensuales en zona horaria fija `America/Argentina/Buenos_Aires` (`UTC-3`). Las fechas calendario `YYYY-MM-DD` se interpretan al mediodía local (`15:00Z`) para evitar corrimientos de día/mes.
 5. **`EncryptedSecret`**:
    - Representa un payload cifrado (`ciphertext`, `iv`, `authTag`, `keyVersion`); nunca expone texto plano en `toJSON()` ni en logs.
 
@@ -94,10 +94,11 @@ Todos los Value Objects son **inmutables** y validan sus invariantes en el const
 ## 4. Detalle por Bounded Context (Agregados, Entidades y Puertos)
 
 ### 4.1. Identity & Workspaces
-- **Agregado raíz `User`:** `id`, `email`, `passwordHash`, `status` (`ACTIVE` | `PENDING_DELETION` | `DELETED`), `biometricsEnabled`.
-- **Agregado raíz `Workspace`:** `id`, `name`, `type` (`PERSONAL` | `SHARED`), `baseCurrency` (`ARS` | `USD`), `memberships: WorkspaceMembership[]`.
-  - *Invariante:* Todo usuario tiene exactamente un `Workspace PERSONAL` al crearse; un `Workspace SHARED` debe tener al menos un miembro con rol `OWNER`.
-- **Entidad `AccountDeletionRequest`:** gestiona la baja in-app exigida por App Store y Play Store.
+- **Agregado raíz `User`:** `id`, `email`, `passwordHash`, `emailVerifiedAt`, `failedLoginAttempts`, `lockedUntil`, `status` (`ACTIVE` | `PENDING_DELETION` | `DELETED`), `biometricsEnabled`.
+- **Entidad `AuthActionToken`:** tokens efímeros de un solo uso con hash SHA-256 para verificación de email (`EMAIL_VERIFY`) y recuperación de contraseña (`PASSWORD_RESET`).
+- **Agregado raíz `Workspace`:** `id`, `name`, `type` (`PERSONAL` | `SHARED`), `baseCurrency` (`ARS` | `USD`), `canonicalFxRateType` (`OFICIAL` | `MEP` | `CCL` | `CRYPTO`, por defecto `MEP`), `memberships: WorkspaceMembership[]`.
+  - *Invariante:* Todo usuario tiene exactamente un `Workspace PERSONAL` al crearse; un `Workspace SHARED` debe tener al menos un miembro con rol `OWNER`. En espacios `SHARED`, solo un `OWNER` puede invitar/revocar miembros, modificar ajustes del espacio o editar `SavingsPlan`, y las cuentas `PRIVATE_TO_OWNER` quedan excluidas del Copiloto y totales compartidos.
+- **Entidad `AccountDeletionRequest`:** gestiona la baja in-app exigida por App Store y Play Store, preservando trazabilidad anónima (`userId = null` tras purga) y transfiriendo cuentas `WORKSPACE_SHARED` al miembro restante cuando aplica.
 
 ### 4.2. Income & Allocation Engine
 - **Agregado raíz `IncomeSource`:**
@@ -108,12 +109,15 @@ Todos los Value Objects son **inmutables** y validan sus invariantes en el const
   - Al pasar a `Confirmed`, calcula el ingreso neto en mano y genera una propuesta de `AllocationSnapshot` que, al aceptarse, actualiza `FreeSpendingBudget` y registra aportes sugeridos hacia las `FinancialAccount` destino.
 - **Agregado raíz `SavingsPlan`:**
   - Contiene `stage: SavingsPlanStage`, `targetEmergencyMonths` (ej. 4 a 6 meses de gastos fijos), `fixedExpensesReference: Money` y la `AllocationRule` vigente.
+- **Entidad `FreeSpendingBudget`:**
+  - Mantiene el saldo disponible del mes calendario corriente (zona `America/Argentina/Buenos_Aires`), alimentado por los `IncomeEvent`, descontado por `QuickExpense` y conciliable sin bajar de `0`. No acumula saldo entre meses (reinicio mensual en `0`).
 
 ### 4.3. Portfolio & Accounts
 - **Agregado raíz `FinancialAccount`:**
-  - `id`, `workspaceId`, `name`, `institution` (`BINANCE`, `PPI`, `MERCADO_PAGO`, `COCOS`, `BANK`, `CASH`, `OTHER`), `integrationLevel` (`API_READ_ONLY`, `AUTO_YIELD`, `SMART_IMPORT_MANUAL`), `visibility` (`PRIVATE_TO_OWNER` | `WORKSPACE_SHARED`).
-  - Contiene lista de `AssetHolding` (`symbol`, `quantity`, `unitCost`, `lastKnownPrice`).
-  - Puede asociar un `YieldProfile` (`tna`, `compounding: DAILY`, `lastReconciledBalance`, `lastReconciledAt`).
+  - `id`, `workspaceId`, `ownerUserId`, `name`, `institution` (`BINANCE`, `PPI`, `MERCADO_PAGO`, `COCOS`, `BANK`, `CASH`, `OTHER`), `integrationLevel` (`API_READ_ONLY`, `AUTO_YIELD`, `SMART_IMPORT_MANUAL`), `visibility` (`PRIVATE_TO_OWNER` | `WORKSPACE_SHARED`), `currency` (`ARS`, `USD`, `USDT`, `BTC`, `ETH`), `isLiquidEmergency`, `isArchived`.
+  - Asocia un `YieldProfile` (`annualNominalRate` `Decimal(18,6)`, `compounding: DAILY`, `anchorBalance` `Decimal(24,8)`, `anchorDate`) aplicable a saldos remunerados en `ARS` y `USDT`.
+  - Registra movimientos auditables mediante **`AccountMovement`** (`RECONCILIATION`, `ADJUSTMENT`, `TRANSFER_IN`, `TRANSFER_OUT`), soportando transferencias atómicas entre cuentas del mismo workspace.
+  - Valúa tenencias crypto (`BTC`, `ETH`) usando `ICryptoPriceProvider` + cotización canónica del workspace.
   - *Cálculo de devengamiento diario:*
     $$\text{SaldoEstimado}(t) = \text{SaldoConciliado} \times \left(1 + \frac{\text{TNA}}{365}\right)^{\Delta \text{días}}$$
 - **Entidad `ValuationSnapshot`:** foto histórica diaria o por evento del patrimonio total del workspace en `ARS` y `USD`, permitiendo graficar evolución sin recalcular todo el historial en cada request.
@@ -126,9 +130,9 @@ Todos los Value Objects son **inmutables** y validan sus invariantes en el const
 
 ### 4.5. Projections & Copilot
 - **Servicio de Dominio `CompoundProjectionCalculator`:**
-  - Pure function determinística: recibe saldo inicial, aporte mensual estimado (derivado del `IncomeSource` + `AllocationRule`), TNA / rendimiento esperado en USD, inflación/devaluación estimada y horizonte (3, 6, 12, 24 meses).
-- **Entidad `CoverageAlert`:**
-  - Evalúa periódicamente si la tasa mensual efectiva del FCI (`~2.19%` con TNA 26%) supera o queda por debajo de la variación mensual del dólar de referencia, sugiriendo rebalanceo si corresponde.
+  - Pure function determinística: recibe saldo inicial, aporte mensual estimado, TNA / rendimiento esperado, inflación/devaluación estimada y horizonte (3, 6, 12, 24 meses).
+- **Servicio de Dominio `CoverageAlertEvaluator` / `Copilot`:**
+  - Evalúa en modo estrictamente solo-lectura (`GET /copilot`) la variación de FX de los últimos 30 días frente a la tasa efectiva mensual de cuentas remuneradas (`FX_COVERAGE_WARNING`), alertas de reserva líquida (`EMERGENCY_FUND_REACHED`, `EMERGENCY_RESERVE_LOW`) y sugiere `suggestedNextStage` sin mutar estado en BD.
 
 ---
 
@@ -136,13 +140,13 @@ Todos los Value Objects son **inmutables** y validan sus invariantes en el const
 
 | Puerto | Responsabilidad | Implementación en Infraestructura |
 |---|---|---|
-| `IUserRepository`, `IWorkspaceRepository`, `IFinancialAccountRepository`, `IIncomeRepository` | Persistencia transaccional de agregados | Repositorios Prisma (`core/src/infrastructure/repositories/`) |
-| `ISecretCipher` | Cifrar y descifrar API Keys en reposo | `AesGcmSecretCipher` (Node `crypto`, AES-256-GCM) |
-| `IExternalAccountConnector` | Validar permisos Read-Only y obtener tenencias | `BinanceReadOnlyConnector`, `PpiReadOnlyConnector` |
-| `IImportParser` | Extraer saldos/movimientos desde CSV, PDF o imagen | `CsvStatementParser`, `MultimodalReceiptParser` |
-| `IFileStorage` | Guardar y borrar archivos temporales de importación | `CloudflareR2Storage` |
-| `IFxRateProvider` | Obtener cotizaciones Oficial, MEP, CCL y Crypto | `DolarApiProvider` con fallback/caché en DB |
-| `IJobTrigger` | Desacoplar ejecución programada de sincronizaciones | `CronHttpTrigger` (Neon) / `PgBossTrigger` (VPS opcional) |
+| `IIdentityRepository`, `IAllocationRepository`, `IPortfolioRepository` | Persistencia transaccional de agregados y consultas por contexto | `PrismaIdentityRepository`, `PrismaAllocationRepository`, `PrismaPortfolioRepository` |
+| `IPasswordHasher`, `IJwtProvider` | Hashing *memory-hard* y emisión/verificación de JWT | `ScryptPasswordHasher` (`N=32768`), `JwtHs512Provider` |
+| `ISecretCipher` | Cifrar y descifrar secretos en reposo con keyring versionado | `AesGcmSecretCipher` (Node `crypto`, AES-256-GCM) |
+| `IEmailSender` | Envío transaccional (verificación, reset, invitaciones) | `ResendEmailSender` (prod) / `NoopEmailSender` (dev/test) |
+| `IFxRateProvider`, `ICryptoPriceProvider` | Cotizaciones USD/ARS y precios crypto USD (`BTC`, `ETH`) con caché/single-flight | `DolarApiProvider` (caché Postgres), `CoinGeckoCryptoPriceProvider` |
+| `IExternalAccountConnector`, `IImportParser`, `IFileStorage` | Conectores Nivel 1 (`Binance`, `PPI`) y Smart Import Nivel 3 (planificados para **Fase 3**) | Adaptadores externos en Fase 3 |
+| `IHealthChecker` | Verificación de salud (`app` + `logs` DB) | `PrismaHealthChecker` |
 
 ---
 

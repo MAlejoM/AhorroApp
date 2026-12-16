@@ -93,20 +93,36 @@ enum AlertSeverity {
   CRITICAL
 }
 
+enum AccountMovementKind {
+  RECONCILIATION
+  ADJUSTMENT
+  TRANSFER_IN
+  TRANSFER_OUT
+}
+
+enum AuthTokenPurpose {
+  EMAIL_VERIFY
+  PASSWORD_RESET
+}
+
 model User {
-  id                String                   @id @default(uuid()) @db.Uuid
-  email             String                   @unique
-  passwordHash      String                   @map("password_hash")
-  displayName       String                   @map("display_name")
-  status            UserStatus               @default(ACTIVE)
-  biometricsEnabled Boolean                  @default(false) @map("biometrics_enabled")
-  createdAt         DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt         DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(3)
-  memberships       WorkspaceMembership[]
-  refreshTokens     RefreshToken[]
-  deletionRequests  AccountDeletionRequest[]
-  ownedAccounts     FinancialAccount[]
-  goalContributions GoalContribution[]
+  id                  String                   @id @default(uuid()) @db.Uuid
+  email               String                   @unique
+  passwordHash        String                   @map("password_hash")
+  displayName         String                   @map("display_name")
+  status              UserStatus               @default(ACTIVE)
+  biometricsEnabled   Boolean                  @default(false) @map("biometrics_enabled")
+  emailVerifiedAt     DateTime?                @map("email_verified_at") @db.Timestamptz(3)
+  failedLoginAttempts Int                      @default(0) @map("failed_login_attempts")
+  lockedUntil         DateTime?                @map("locked_until") @db.Timestamptz(3)
+  createdAt           DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(3)
+  memberships         WorkspaceMembership[]
+  refreshTokens       RefreshToken[]
+  authTokens          AuthActionToken[]
+  deletionRequests    AccountDeletionRequest[]
+  ownedAccounts       FinancialAccount[]
+  goalContributions   GoalContribution[]
 
   @@map("users")
 }
@@ -116,6 +132,7 @@ model Workspace {
   name                 String
   type                 WorkspaceType
   baseCurrency         String                @default("ARS") @map("base_currency") @db.VarChar(10)
+  canonicalFxRateType  FxRateType            @default(MEP) @map("canonical_fx_rate_type")
   createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt            DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
   memberships          WorkspaceMembership[]
@@ -125,6 +142,7 @@ model Workspace {
   incomeEvents         IncomeEvent[]
   freeSpendingBudgets  FreeSpendingBudget[]
   financialAccounts    FinancialAccount[]
+  accountMovements     AccountMovement[]
   sharedGoals          SharedGoal[]
   valuationSnapshots   ValuationSnapshot[]
   coverageAlerts       CoverageAlert[]
@@ -151,7 +169,7 @@ model WorkspaceInvitation {
   id           String           @id @default(uuid()) @db.Uuid
   workspaceId  String           @map("workspace_id") @db.Uuid
   invitedEmail String           @map("invited_email")
-  inviteCode   String           @unique @map("invite_code") @db.VarChar(32)
+  tokenHash    String           @unique @map("token_hash") @db.VarChar(64)
   status       InvitationStatus @default(PENDING)
   expiresAt    DateTime         @map("expires_at") @db.Timestamptz(3)
   createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -159,32 +177,55 @@ model WorkspaceInvitation {
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId])
+  @@index([invitedEmail, status])
   @@map("workspace_invitations")
 }
 
 model RefreshToken {
-  id          String    @id @default(uuid()) @db.Uuid
-  userId      String    @map("user_id") @db.Uuid
-  tokenHash   String    @unique @map("token_hash")
-  deviceLabel String?   @map("device_label")
-  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(3)
-  revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(3)
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  id            String    @id @default(uuid()) @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  familyId      String    @default(uuid()) @map("family_id") @db.Uuid
+  tokenHash     String    @unique @map("token_hash")
+  deviceLabel   String?   @map("device_label")
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(3)
+  revokedReason String?   @map("revoked_reason") @db.VarChar(24)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([userId, revokedAt])
+  @@index([familyId])
+  @@index([expiresAt])
   @@map("refresh_tokens")
 }
 
-model AccountDeletionRequest {
-  id          String         @id @default(uuid()) @db.Uuid
-  userId      String         @map("user_id") @db.Uuid
-  status      DeletionStatus @default(REQUESTED)
-  requestedAt DateTime       @default(now()) @map("requested_at") @db.Timestamptz(3)
-  completedAt DateTime?      @map("completed_at") @db.Timestamptz(3)
+model AuthActionToken {
+  id         String           @id @default(uuid()) @db.Uuid
+  userId     String           @map("user_id") @db.Uuid
+  purpose    AuthTokenPurpose
+  tokenHash  String           @unique @map("token_hash") @db.VarChar(64)
+  expiresAt  DateTime         @map("expires_at") @db.Timestamptz(3)
+  consumedAt DateTime?        @map("consumed_at") @db.Timestamptz(3)
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@index([expiresAt])
+  @@map("auth_action_tokens")
+}
+
+model AccountDeletionRequest {
+  id                  String         @id @default(uuid()) @db.Uuid
+  userId              String?        @map("user_id") @db.Uuid
+  anonymizedEmailHash String?        @map("anonymized_email_hash") @db.VarChar(64)
+  status              DeletionStatus @default(REQUESTED)
+  requestedAt         DateTime       @default(now()) @map("requested_at") @db.Timestamptz(3)
+  completedAt         DateTime?      @map("completed_at") @db.Timestamptz(3)
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([userId])
   @@map("account_deletion_requests")
@@ -221,6 +262,7 @@ model AllocationRule {
   savingsPlan SavingsPlan @relation(fields: [savingsPlanId], references: [id], onDelete: Cascade)
 
   @@index([savingsPlanId])
+  @@index([savingsPlanId, isActive])
   @@map("allocation_rules")
 }
 
@@ -269,6 +311,8 @@ model IncomeEvent {
   incomeSource IncomeSource @relation(fields: [incomeSourceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, occurredAt])
+  @@index([incomeSourceId])
+  @@index([workspaceId, status])
   @@map("income_events")
 }
 
@@ -314,23 +358,49 @@ model FinancialAccount {
   currency          String             @db.VarChar(10)
   cachedBalance     Decimal            @map("cached_balance") @db.Decimal(24, 8)
   isLiquidEmergency Boolean            @default(false) @map("is_liquid_emergency")
+  isArchived        Boolean            @default(false) @map("is_archived")
   lastReconciledAt  DateTime           @default(now()) @map("last_reconciled_at") @db.Timestamptz(3)
   createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  owner        User          @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
-  yieldProfile YieldProfile?
+  workspace            Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  owner                User              @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+  yieldProfile         YieldProfile?
+  movements            AccountMovement[] @relation("AccountMovements")
+  counterpartyMovements AccountMovement[] @relation("CounterpartyMovements")
 
   @@index([workspaceId])
+  @@index([workspaceId, isArchived])
+  @@index([ownerUserId])
   @@map("financial_accounts")
+}
+
+model AccountMovement {
+  id                    String              @id @default(uuid()) @db.Uuid
+  workspaceId           String              @map("workspace_id") @db.Uuid
+  accountId             String              @map("account_id") @db.Uuid
+  counterpartyAccountId String?             @map("counterparty_account_id") @db.Uuid
+  kind                  AccountMovementKind
+  amount                Decimal             @db.Decimal(24, 8)
+  balanceAfter          Decimal             @map("balance_after") @db.Decimal(24, 8)
+  note                  String?             @db.VarChar(160)
+  occurredAt            DateTime            @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  createdAt             DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  workspace           Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account             FinancialAccount  @relation("AccountMovements", fields: [accountId], references: [id], onDelete: Cascade)
+  counterpartyAccount FinancialAccount? @relation("CounterpartyMovements", fields: [counterpartyAccountId], references: [id], onDelete: SetNull)
+
+  @@index([accountId, occurredAt])
+  @@index([workspaceId, occurredAt])
+  @@map("account_movements")
 }
 
 model YieldProfile {
   id                 String   @id @default(uuid()) @db.Uuid
   financialAccountId String   @unique @map("financial_account_id") @db.Uuid
-  annualNominalRate  Decimal  @map("annual_nominal_rate") @db.Decimal(8, 4)
-  anchorBalance      Decimal  @map("anchor_balance") @db.Decimal(18, 2)
+  annualNominalRate  Decimal  @map("annual_nominal_rate") @db.Decimal(18, 6)
+  anchorBalance      Decimal  @map("anchor_balance") @db.Decimal(24, 8)
   anchorDate         DateTime @map("anchor_date") @db.Timestamptz(3)
 
   account FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: Cascade)
@@ -346,8 +416,11 @@ model FxRate {
   sellRate   Decimal    @map("sell_rate") @db.Decimal(18, 6)
   source     String     @db.VarChar(40)
   observedAt DateTime   @default(now()) @map("observed_at") @db.Timestamptz(3)
+  fetchedAt  DateTime   @default(now()) @map("fetched_at") @db.Timestamptz(3)
 
+  @@unique([pair, rateType, observedAt, source])
   @@index([pair, rateType, observedAt])
+  @@index([pair, rateType, fetchedAt])
   @@map("fx_rates")
 }
 
@@ -370,15 +443,16 @@ model SharedGoal {
 model GoalContribution {
   id            String   @id @default(uuid()) @db.Uuid
   sharedGoalId  String   @map("shared_goal_id") @db.Uuid
-  userId        String   @map("user_id") @db.Uuid
+  userId        String?  @map("user_id") @db.Uuid
   amount        Decimal  @db.Decimal(18, 2)
   note          String?
   contributedAt DateTime @default(now()) @map("contributed_at") @db.Timestamptz(3)
 
   goal SharedGoal @relation(fields: [sharedGoalId], references: [id], onDelete: Cascade)
-  user User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([sharedGoalId])
+  @@index([userId])
   @@map("goal_contributions")
 }
 

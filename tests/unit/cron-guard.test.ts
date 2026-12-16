@@ -17,26 +17,37 @@ function mockReq(headers: Record<string, string | undefined>, rawBody = '{"job":
 
 describe('CronHttpGuard', () => {
   const fixedNow = 1_700_000_000;
-  const guard = createCronGuard(CRON_SECRET, () => fixedNow);
 
-  it('allows requests with valid timestamp and HMAC signature', () => {
+  it('allows requests with valid timestamp and HMAC signature and rejects replay', () => {
+    const guard = createCronGuard(CRON_SECRET, () => fixedNow);
     const ts = String(fixedNow - 60);
     const rawBody = '{"job":"sync"}';
     const sig = computeCronSignature(CRON_SECRET, ts, 'POST', '/api/internal/cron/ping', rawBody);
 
-    let passedError: unknown = 'NOT_CALLED';
+    let firstError: unknown = 'NOT_CALLED';
     guard(
       mockReq({ 'x-cron-timestamp': ts, 'x-cron-signature': sig }, rawBody),
       {} as never,
       (err?: unknown) => {
-        passedError = err;
+        firstError = err;
       },
     );
+    expect(firstError).toBeUndefined();
 
-    expect(passedError).toBeUndefined();
+    let replayError: unknown;
+    guard(
+      mockReq({ 'x-cron-timestamp': ts, 'x-cron-signature': sig }, rawBody),
+      {} as never,
+      (err?: unknown) => {
+        replayError = err;
+      },
+    );
+    expect(replayError).toBeInstanceOf(UnauthorizedError);
+    expect((replayError as UnauthorizedError).code).toBe('CRON_REPLAY_DETECTED');
   });
 
-  it('rejects missing headers, expired timestamps (>300s), and invalid signatures', () => {
+  it('rejects missing headers, expired/future timestamps (>30s future or >300s past), and invalid signatures', () => {
+    const guard = createCronGuard(CRON_SECRET, () => fixedNow);
     const runWith = (headers: Record<string, string | undefined>) => {
       let err: unknown;
       guard(mockReq(headers), {} as never, (e?: unknown) => {
@@ -56,6 +67,18 @@ describe('CronHttpGuard', () => {
       '{"job":"sync"}',
     );
     expect(runWith({ 'x-cron-timestamp': expiredTs, 'x-cron-signature': expiredSig })).toBeInstanceOf(
+      UnauthorizedError,
+    );
+
+    const futureTs = String(fixedNow + 31);
+    const futureSig = computeCronSignature(
+      CRON_SECRET,
+      futureTs,
+      'POST',
+      '/api/internal/cron/ping',
+      '{"job":"sync"}',
+    );
+    expect(runWith({ 'x-cron-timestamp': futureTs, 'x-cron-signature': futureSig })).toBeInstanceOf(
       UnauthorizedError,
     );
 

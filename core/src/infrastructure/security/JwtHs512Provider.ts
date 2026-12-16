@@ -3,6 +3,34 @@ import jwt from 'jsonwebtoken';
 import { UnauthorizedError, ValidationError } from '../../shared-kernel/Errors';
 import { AccessTokenPayload, IJwtProvider } from './IJwtProvider';
 
+const JWT_ISSUER = 'ahorroapp-api';
+const JWT_AUDIENCE = 'ahorroapp-client';
+
+export function parseExpiresInSeconds(raw: string, fallbackSeconds = 15 * 60): number {
+  const trimmed = raw.trim().toLowerCase();
+  if (/^\d+$/.test(trimmed)) {
+    const val = Number.parseInt(trimmed, 10);
+    return val > 0 ? val : fallbackSeconds;
+  }
+  const match = /^(\d+)([smhd])$/.exec(trimmed);
+  if (!match) return fallbackSeconds;
+  const amount = Number.parseInt(match[1] ?? '0', 10);
+  const unit = match[2];
+  if (amount <= 0) return fallbackSeconds;
+  switch (unit) {
+    case 's':
+      return amount;
+    case 'm':
+      return amount * 60;
+    case 'h':
+      return amount * 3600;
+    case 'd':
+      return amount * 86400;
+    default:
+      return fallbackSeconds;
+  }
+}
+
 export class JwtHs512Provider implements IJwtProvider {
   private readonly secret: string;
   private readonly expiresInSeconds: number;
@@ -19,6 +47,9 @@ export class JwtHs512Provider implements IJwtProvider {
     return jwt.sign({ email: payload.email }, this.secret, {
       algorithm: 'HS512',
       subject: payload.sub,
+      issuer: JWT_ISSUER,
+      audience: JWT_AUDIENCE,
+      jwtid: crypto.randomUUID(),
       expiresIn: this.expiresInSeconds,
     });
   }
@@ -27,6 +58,8 @@ export class JwtHs512Provider implements IJwtProvider {
     try {
       const decoded = jwt.verify(token, this.secret, {
         algorithms: ['HS512'],
+        issuer: JWT_ISSUER,
+        audience: JWT_AUDIENCE,
       }) as jwt.JwtPayload;
 
       if (!decoded.sub || typeof decoded.email !== 'string') {

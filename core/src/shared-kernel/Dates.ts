@@ -65,6 +65,37 @@ export function endOfArgentinaMonthUtc(year: number, month: number): Date {
 }
 
 /**
+ * Parsea una fecha recibida desde cliente:
+ * - Si viene como YYYY-MM-DD (sin hora), la interpreta al mediodia de Argentina (12:00-03:00)
+ *   para evitar corrimientos al dia/mes anterior por UTC-3.
+ * - Si viene como ISO completo, valida que sea una fecha valida.
+ */
+export function parseArgentinaInputDate(raw: string): Date {
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const [yStr, mStr, dStr] = trimmed.split('-');
+    const year = Number.parseInt(yStr ?? '0', 10);
+    const month = Number.parseInt(mStr ?? '0', 10);
+    const day = Number.parseInt(dStr ?? '0', 10);
+    const parsed = new Date(Date.UTC(year, month - 1, day, 15, 0, 0, 0));
+    if (
+      parsed.getUTCFullYear() !== year ||
+      parsed.getUTCMonth() !== month - 1 ||
+      parsed.getUTCDate() !== day
+    ) {
+      throw new ValidationError('Fecha calendario invalida', 'INVALID_DATE');
+    }
+    return parsed;
+  }
+
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new ValidationError('Fecha invalida', 'INVALID_DATE');
+  }
+  return parsed;
+}
+
+/**
  * Calcula la cantidad entera de dias calendario en Argentina entre dos instantes.
  */
 export function daysBetweenArgentinaDates(from: Date, to: Date): number {

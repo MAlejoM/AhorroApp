@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import type { AuthResponseDTO } from '@ahorroapp/shared';
 import { tokenStore } from '../storage/tokenStore';
 
@@ -22,11 +23,30 @@ export interface RequestOptions {
 }
 
 const DEFAULT_API_URL = 'http://localhost:3001';
+const REFRESH_TIMEOUT_MS = 10_000;
 let inflightRefresh: Promise<string | null> | null = null;
+let onSessionExpired: (() => void) | null = null;
+
+export function setSessionExpiredHandler(handler: (() => void) | null): void {
+  onSessionExpired = handler;
+}
 
 export function getApiBaseUrl(): string {
-  const configured = process.env.EXPO_PUBLIC_API_URL;
-  return (configured && configured.trim() ? configured : DEFAULT_API_URL).replace(/\/+$/, '');
+  const configured = process.env.EXPO_PUBLIC_API_URL?.trim();
+  const baseUrl = (configured && configured.length > 0 ? configured : DEFAULT_API_URL).replace(/\/+$/, '');
+  const appEnv = process.env.EXPO_PUBLIC_APP_ENV;
+  if (appEnv === 'production' && !baseUrl.startsWith('https://')) {
+    throw new ApiClientError(0, 'EXPO_PUBLIC_API_URL debe usar HTTPS en produccion', 'INSECURE_API_URL');
+  }
+  return baseUrl;
+}
+
+function buildClientHeaders(extra?: Record<string, string>): Record<string, string> {
+  return {
+    Accept: 'application/json',
+    'x-client-platform': Platform.OS === 'web' ? 'web' : 'native',
+    ...extra,
+  };
 }
 
 async function tryRefreshAccessToken(): Promise<string | null> {
@@ -35,21 +55,29 @@ async function tryRefreshAccessToken(): Promise<string | null> {
   }
 
   inflightRefresh = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS);
+
     try {
-      const refreshToken = await tokenStore.getRefreshToken();
-      if (!refreshToken) return null;
+      const isWeb = Platform.OS === 'web';
+      const refreshToken = isWeb ? null : await tokenStore.getRefreshToken();
+      if (!isWeb && !refreshToken) {
+        return null;
+      }
 
       const response = await fetch(`${getApiBaseUrl()}/api/auth/refresh`, {
         method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ refreshToken }),
+        headers: buildClientHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(isWeb ? {} : { refreshToken }),
+        credentials: isWeb ? 'include' : 'same-origin',
+        signal: controller.signal,
       });
 
       if (!response.ok) {
-        await tokenStore.clear();
+        if (response.status === 401 || response.status === 403) {
+          await tokenStore.clear();
+          onSessionExpired?.();
+        }
         return null;
       }
 
@@ -62,6 +90,7 @@ async function tryRefreshAccessToken(): Promise<string | null> {
     } catch {
       return null;
     } finally {
+      clearTimeout(timer);
       inflightRefresh = null;
     }
   })();
@@ -86,11 +115,11 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
+    const isWeb = Platform.OS === 'web';
+
     const executeFetch = async (overrideToken?: string): Promise<Response> => {
       const token = overrideToken ?? (await tokenStore.getAccessToken());
-      const headers: Record<string, string> = {
-        Accept: 'application/json',
-      };
+      const headers = buildClientHeaders();
       if (options.body !== undefined) {
         headers['Content-Type'] = 'application/json';
       }
@@ -101,6 +130,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
         method: options.method ?? 'GET',
         headers,
         body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        credentials: isWeb ? 'include' : 'same-origin',
         signal: controller.signal,
       });
     };

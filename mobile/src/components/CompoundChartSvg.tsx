@@ -24,54 +24,54 @@ export function CompoundChartSvg({ points }: CompoundChartSvgProps) {
   const barGap = 4;
   const barWidth = Math.max(6, (width - barGap * points.length) / points.length);
 
+  const bars = points.map((point, idx) => {
+    const contributed = Number.parseFloat(point.contributedTotal) || 0;
+    const interest = Math.max(0, Number.parseFloat(point.interestTotal) || 0);
+    const totalHeight = ((contributed + interest) / maxBalance) * (height - 12);
+    const contributedHeight = (contributed / maxBalance) * (height - 12);
+    const interestHeight = Math.max(0, totalHeight - contributedHeight);
+    const x = idx * (barWidth + barGap);
+    const yContributed = height - contributedHeight;
+    const yInterest = yContributed - interestHeight;
+    return { point, x, yContributed, yInterest, contributedHeight, interestHeight };
+  });
+
   return (
     <View className="gap-2">
       <View className="items-center">
         <Svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
-          {points.map((point, idx) => {
-            const contributed = Number.parseFloat(point.contributedTotal) || 0;
-            const interest = Math.max(0, Number.parseFloat(point.interestTotal) || 0);
-            const totalHeight = ((contributed + interest) / maxBalance) * (height - 12);
-            const contributedHeight = (contributed / maxBalance) * (height - 12);
-            const interestHeight = Math.max(0, totalHeight - contributedHeight);
-            const x = idx * (barWidth + barGap);
-            const yContributed = height - contributedHeight;
-            const yInterest = yContributed - interestHeight;
-
-            return (
+          {bars.map((b) => (
+            <Rect
+              key={`c-${b.point.month}`}
+              x={b.x}
+              y={b.yContributed}
+              width={barWidth}
+              height={Math.max(1, b.contributedHeight)}
+              rx={2}
+              fill="#0f172a"
+            />
+          ))}
+          {bars.map((b) =>
+            b.interestHeight > 0.5 ? (
               <Rect
-                key={`c-${point.month}`}
-                x={x}
-                y={yContributed}
+                key={`i-${b.point.month}`}
+                x={b.x}
+                y={b.yInterest}
                 width={barWidth}
-                height={Math.max(1, contributedHeight)}
-                rx={2}
-                fill="#0f172a"
-              />
-            );
-          })}
-          {points.map((point, idx) => {
-            const contributed = Number.parseFloat(point.contributedTotal) || 0;
-            const interest = Math.max(0, Number.parseFloat(point.interestTotal) || 0);
-            const totalHeight = ((contributed + interest) / maxBalance) * (height - 12);
-            const contributedHeight = (contributed / maxBalance) * (height - 12);
-            const interestHeight = Math.max(0, totalHeight - contributedHeight);
-            const x = idx * (barWidth + barGap);
-            const yInterest = height - contributedHeight - interestHeight;
-
-            return interestHeight > 0.5 ? (
-              <Rect
-                key={`i-${point.month}`}
-                x={x}
-                y={yInterest}
-                width={barWidth}
-                height={interestHeight}
+                height={b.interestHeight}
                 rx={2}
                 fill="#10b981"
               />
-            ) : null;
-          })}
+            ) : null,
+          )}
         </Svg>
+      </View>
+      <View className="flex-row justify-between px-1">
+        <Text className="text-[11px] text-slate-400">Mes 1</Text>
+        <Text className="text-[11px] text-slate-400">
+          Mes {points[Math.floor(points.length / 2)]?.month ?? 1}
+        </Text>
+        <Text className="text-[11px] text-slate-400">Mes {points[points.length - 1]?.month ?? 1}</Text>
       </View>
       <View className="flex-row justify-center gap-5">
         <View className="flex-row items-center gap-1.5">

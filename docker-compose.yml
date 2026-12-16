@@ -9,7 +9,7 @@ services:
       POSTGRES_DB: ahorroapp_dev
       TZ: America/Argentina/Buenos_Aires
     ports:
-      - "5436:5432"
+      - "127.0.0.1:5436:5432"
     volumes:
       - ahorroapp_pgdata:/var/lib/postgresql/data
       - ./docker/init-dbs.sql:/docker-entrypoint-initdb.d/init-dbs.sql:ro

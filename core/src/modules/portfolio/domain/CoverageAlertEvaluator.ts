@@ -1,7 +1,15 @@
 import Decimal from 'decimal.js';
-import type { CoverageAlertDTO } from '@ahorroapp/shared';
+import { ValidationError } from '../../../shared-kernel/Errors';
 import type { SavingsStageType } from '../../allocation/domain/SavingsPlan';
 import { getEffectiveMonthlyRatePct } from './YieldCalculator';
+
+export interface DomainCoverageAlert {
+  id: string;
+  alertType: 'EMERGENCY_FUND_REACHED' | 'FX_COVERAGE_WARNING' | 'EMERGENCY_RESERVE_LOW';
+  severity: 'INFO' | 'WARNING' | 'CRITICAL';
+  title: string;
+  message: string;
+}
 
 export interface CoverageEvaluationInput {
   stage: SavingsStageType;
@@ -11,10 +19,23 @@ export interface CoverageEvaluationInput {
   fxMonthlyChangePct: string | null;
 }
 
-export function evaluateCoverageAlerts(input: CoverageEvaluationInput): CoverageAlertDTO[] {
-  const alerts: CoverageAlertDTO[] = [];
-  const liquid = new Decimal(input.liquidEmergencyArs || '0');
-  const target = new Decimal(input.targetEmergencyArs || '0');
+function parseFinite(raw: string, field: string): Decimal {
+  try {
+    const dec = new Decimal(raw || '0');
+    if (!dec.isFinite()) {
+      throw new ValidationError(`Valor decimal invalido en ${field}`, 'INVALID_DECIMAL');
+    }
+    return dec;
+  } catch (error) {
+    if (error instanceof ValidationError) throw error;
+    throw new ValidationError(`Valor decimal invalido en ${field}`, 'INVALID_DECIMAL');
+  }
+}
+
+export function evaluateCoverageAlerts(input: CoverageEvaluationInput): DomainCoverageAlert[] {
+  const alerts: DomainCoverageAlert[] = [];
+  const liquid = parseFinite(input.liquidEmergencyArs, 'liquidEmergencyArs');
+  const target = parseFinite(input.targetEmergencyArs, 'targetEmergencyArs');
 
   if (target.gt(0)) {
     if (input.stage === 'BUILDING_EMERGENCY_FUND' && liquid.gte(target)) {
@@ -40,8 +61,8 @@ export function evaluateCoverageAlerts(input: CoverageEvaluationInput): Coverage
   }
 
   if (input.highestFciTnaPct && input.fxMonthlyChangePct) {
-    const monthlyYield = new Decimal(getEffectiveMonthlyRatePct(input.highestFciTnaPct));
-    const fxChange = new Decimal(input.fxMonthlyChangePct);
+    const monthlyYield = parseFinite(getEffectiveMonthlyRatePct(input.highestFciTnaPct), 'highestFciTnaPct');
+    const fxChange = parseFinite(input.fxMonthlyChangePct, 'fxMonthlyChangePct');
     if (fxChange.gt(monthlyYield)) {
       alerts.push({
         id: 'fx-coverage-warning',

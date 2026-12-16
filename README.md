@@ -8,8 +8,8 @@ Adicionalmente, el proyecto funciona como **Prueba de Concepto (PoC) de ingenier
 
 ## Estado Actual del Proyecto
 
-- **Fase actual:** Fases 0, 1 y 2 implementadas y auditadas en `dev` (`75b9772`) — **36 tests unitarios OK** y **Expo Web export (20 rutas) OK**.
-- **Próximo paso inmediato:** Levantar PostgreSQL (Docker `:5436`/`:5437` o Neon), correr migraciones + tests de integración y validar en vivo el MVP Core en pareja antes de pasar a Fase 3. Ver detalle completo en [Estado Actual, Avances y Próximos Pasos](./docs/ESTADO-Y-AVANCES.md).
+- **Fase actual:** **Fase 2.5 (Hardening, Refactor Hexagonal/DDD Estricto, Balance Real Editable y Docs Vivas)** implementada en código en `dev` (pendiente encender Docker Desktop para correr `prisma migrate dev` y `pnpm test:integration` en `:5437`). **Fase 3** queda en pausa hasta relevar APIs disponibles.
+- **Próximo paso inmediato:** Encender Docker Desktop, correr migraciones iniciales + `pnpm test:integration` (`health.test.ts` + `phase2-flows.test.ts`), y pasar al deploy gratuito de prueba (Neon + Fly.io + Cloudflare Pages). Ver detalle completo en [Fase 2.5](./docs/fases/fase-2.5-hardening-mvp.md) y [Estado Actual, Avances y Próximos Pasos](./docs/ESTADO-Y-AVANCES.md).
 - **Rama principal de trabajo:** `dev` (`MAlejoM/AhorroApp`, privado personal).
 
 ---
@@ -37,7 +37,8 @@ Toda la documentación está redactada en Markdown estándar compatible con GitH
 - [Hoja de Ruta Detallada (Fases 0 a 5)](./docs/ROADMAP.md) — Épicas, checklists accionables, riesgos y Definition of Done para Notion.
 - [Fase 1 — Especificación Técnica de Scaffolding](./docs/fases/fase-1-scaffolding.md) — Arquitectura exacta del monorepo, `shared/`, Postgres dual en Neon, seguridad y Expo/Metro.
 - [Fase 2 — Especificación Técnica del MVP Core](./docs/fases/fase-2-mvp-core.md) — Auth con `scrypt` post-cuántico, pareja (`SHARED`), motor `HOURLY_POOL`, FCI diario, Presupuesto Libre y Simulador SVG.
-- [Fase 3 — Conectores Híbridos y Smart Import (Resumen)](./docs/fases/fase-3-conectores-smart-import.md) — Binance/PPI Read-Only, Cron HTTP y Smart Import (captura/PDF/CSV).
+- [Fase 2.5 — Hardening, Refactor Hexagonal/DDD y Balance Real](./docs/fases/fase-2.5-hardening-mvp.md) — Cierre de auditoría (2026-12-16) y decisiones `/grill-me`: seguridad (Resend, cookies Web, RBAC), DDD estricto y balance real editable.
+- [Fase 3 — Conectores Híbridos y Smart Import (Resumen)](./docs/fases/fase-3-conectores-smart-import.md) — *(En pausa hasta relevar APIs)* Binance/PPI Read-Only, Cron HTTP y Smart Import (captura/PDF/CSV).
 - [Fase 4 — QA en Pareja y Tiendas (Resumen)](./docs/fases/fase-4-qa-y-tiendas.md) — Compliance Google Play / App Store, TestFlight y builds EAS.
 - [Fase 5 — Evolución y Comercialización (Resumen)](./docs/fases/fase-5-evolucion-y-venta.md) — OAuth nativo, alertas push, monetización IAP y Handover Pack.
 - [01 — Visión, Producto y Diferenciador](./docs/01-vision-y-producto.md) — Propuesta de valor, matriz competitiva, arquetipos de usuario y KPIs.

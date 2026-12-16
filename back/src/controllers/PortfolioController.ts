@@ -1,5 +1,11 @@
 import type { NextFunction, Request, Response } from 'express';
-import { CreateAccountSchema, ReconcileAccountSchema } from '@ahorroapp/shared';
+import {
+  CreateAccountSchema,
+  ReconcileAccountSchema,
+  RecordAccountMovementSchema,
+  TransferBetweenAccountsSchema,
+  UpdateAccountSchema,
+} from '@ahorroapp/shared';
 import type { PortfolioFxAppService } from '@ahorroapp/core';
 import {
   requireParam,
@@ -46,6 +52,39 @@ export class PortfolioController {
     }
   };
 
+  public updateAccount = async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const userId = requireUserId(req);
+      const workspaceId = requireParam(req, 'workspaceId');
+      const accountId = requireParam(req, 'accountId');
+      const input = parseBody(UpdateAccountSchema, req.body);
+      const account = await this.portfolioService.updateAccount(userId, workspaceId, accountId, input);
+      res.status(200).json({ account });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public archiveAccount = async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const userId = requireUserId(req);
+      const workspaceId = requireParam(req, 'workspaceId');
+      const accountId = requireParam(req, 'accountId');
+      await this.portfolioService.archiveAccount(userId, workspaceId, accountId);
+      res.status(204).send();
+    } catch (error) {
+      next(error);
+    }
+  };
+
   public reconcileAccount = async (
     req: AuthenticatedRequest,
     res: Response,
@@ -63,6 +102,60 @@ export class PortfolioController {
         input,
       );
       res.status(200).json({ account });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public listAccountMovements = async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const userId = requireUserId(req);
+      const workspaceId = requireParam(req, 'workspaceId');
+      const accountId = requireParam(req, 'accountId');
+      const movements = await this.portfolioService.listAccountMovements(userId, workspaceId, accountId);
+      res.status(200).json({ movements });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public recordAccountMovement = async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const userId = requireUserId(req);
+      const workspaceId = requireParam(req, 'workspaceId');
+      const accountId = requireParam(req, 'accountId');
+      const input = parseBody(RecordAccountMovementSchema, req.body);
+      const account = await this.portfolioService.recordAccountMovement(
+        userId,
+        workspaceId,
+        accountId,
+        input,
+      );
+      res.status(200).json({ account });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public transferAccounts = async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const userId = requireUserId(req);
+      const workspaceId = requireParam(req, 'workspaceId');
+      const input = parseBody(TransferBetweenAccountsSchema, req.body);
+      const result = await this.portfolioService.transferBetweenAccounts(userId, workspaceId, input);
+      res.status(200).json(result);
     } catch (error) {
       next(error);
     }

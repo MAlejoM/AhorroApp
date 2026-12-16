@@ -1,67 +1,73 @@
-import Decimal from 'decimal.js';
-import type {
-  AddQuickExpenseInput,
-  AllocationBreakdownDTO,
-  ConfigureSavingsPlanInput,
-  FreeSpendingStatusDTO,
-  HourlyPoolProjectInput,
-  IncomeEventDTO,
-  IncomeSourceDTO,
-  ReconcileFreeSpendingInput,
-  RecordIncomeInput,
-  SavingsPlanDTO,
-  UpsertIncomeSourceInput,
+import {
+  AddQuickExpenseSchema,
+  ConfigureSavingsPlanSchema,
+  ConfirmSavingsStageSchema,
+  ReconcileFreeSpendingSchema,
+  RecordIncomeSchema,
+  UpsertIncomeSourceSchema,
+  type AddQuickExpenseInput,
+  type AllocationBreakdownDTO,
+  type ConfigureSavingsPlanInput,
+  type ConfirmSavingsStageInput,
+  type FreeSpendingStatusDTO,
+  type IncomeEventDTO,
+  type IncomeSourceDTO,
+  type ReconcileFreeSpendingInput,
+  type RecordIncomeInput,
+  type SavingsPlanDTO,
+  type UpsertIncomeSourceInput,
 } from '@ahorroapp/shared';
-import type { Prisma } from '@prisma/client';
-import type { AppPrismaClient } from '../../../infrastructure/prisma/client';
+import Decimal from 'decimal.js';
 import type { IFxRateProvider } from '../../../infrastructure/fx/IFxRateProvider';
-import { endOfArgentinaMonthUtc, startOfArgentinaMonthUtc, toArgentinaDateKey } from '../../../shared-kernel/Dates';
-import { NotFoundError, ValidationError } from '../../../shared-kernel/Errors';
+import { parseArgentinaInputDate, toArgentinaDateKey } from '../../../shared-kernel/Dates';
+import { ForbiddenError, NotFoundError, ValidationError } from '../../../shared-kernel/Errors';
 import { Money } from '../../../shared-kernel/Money';
-import { assertWorkspaceAccess } from '../../identity/application/workspaceAccess';
+import { validateInput } from '../../../shared-kernel/validateInput';
 import { AllocationRule } from '../domain/AllocationRule';
 import { calculateFreeSpendingAllowances } from '../domain/FreeSpendingCalculator';
 import { calculateHourlyPoolIncome } from '../domain/HourlyPoolCalculator';
+import type {
+  IAllocationRepository,
+  IncomeEventRecord,
+  IncomeSourceRecord,
+  SavingsPlanRecord,
+  WorkspaceAccessRecord,
+} from '../domain/IAllocationRepository';
 import { SavingsPlan } from '../domain/SavingsPlan';
 
 export class IncomeAllocationAppService {
-  private readonly prisma: AppPrismaClient;
+  private readonly allocationRepo: IAllocationRepository;
   private readonly fxProvider: IFxRateProvider;
 
-  constructor(prisma: AppPrismaClient, fxProvider: IFxRateProvider) {
-    this.prisma = prisma;
+  constructor(allocationRepo: IAllocationRepository, fxProvider: IFxRateProvider) {
+    this.allocationRepo = allocationRepo;
     this.fxProvider = fxProvider;
   }
 
   public async getSavingsPlan(userId: string, workspaceId: string): Promise<SavingsPlanDTO> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
-
-    const plan = await this.prisma.savingsPlan.findUnique({
-      where: { workspaceId },
-      include: {
-        rules: { where: { isActive: true }, orderBy: { createdAt: 'desc' }, take: 1 },
-      },
-    });
+    await this.requireAccess(userId, workspaceId);
+    const plan = await this.allocationRepo.getSavingsPlan(workspaceId);
     if (!plan) {
       throw new NotFoundError('Plan de ahorro no encontrado', 'SAVINGS_PLAN_NOT_FOUND');
     }
-
     return this.mapSavingsPlan(plan);
   }
 
   public async configureSavingsPlan(
     userId: string,
     workspaceId: string,
-    input: ConfigureSavingsPlanInput,
+    rawInput: ConfigureSavingsPlanInput,
   ): Promise<SavingsPlanDTO> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
+    const input = validateInput(ConfigureSavingsPlanSchema, rawInput);
+    const membership = await this.requireAccess(userId, workspaceId);
+    if (membership.workspace.type === 'SHARED' && membership.role !== 'OWNER') {
+      throw new ForbiddenError(
+        'Solo el owner del workspace compartido puede modificar el plan de ahorro',
+        'NOT_WORKSPACE_OWNER',
+      );
+    }
 
-    const planRow = await this.prisma.savingsPlan.findUnique({
-      where: { workspaceId },
-      include: {
-        rules: { where: { isActive: true }, orderBy: { createdAt: 'desc' }, take: 1 },
-      },
-    });
+    const planRow = await this.allocationRepo.getSavingsPlan(workspaceId);
     if (!planRow) {
       throw new NotFoundError('Plan de ahorro no encontrado', 'SAVINGS_PLAN_NOT_FOUND');
     }
@@ -79,7 +85,7 @@ export class IncomeAllocationAppService {
       workspaceId,
       stage: planRow.stage,
       targetEmergencyMonths: planRow.targetEmergencyMonths,
-      fixedExpensesReference: Money.from(planRow.fixedExpensesReference.toFixed(2), currency),
+      fixedExpensesReference: Money.from(planRow.fixedExpensesReference, currency),
       rule,
     });
 
@@ -89,146 +95,130 @@ export class IncomeAllocationAppService {
       rule,
     );
 
-    const updated = await this.prisma.$transaction(async (tx) => {
-      await tx.allocationRule.updateMany({
-        where: { savingsPlanId: planRow.id, isActive: true },
-        data: { isActive: false },
-      });
-
-      await tx.allocationRule.create({
-        data: {
-          savingsPlanId: planRow.id,
-          name: `Regla ${rule.fixedPct}/${rule.freeSpendingPct}/${rule.savingsPct}`,
-          fixedPct: rule.fixedPct,
-          freeSpendingPct: rule.freeSpendingPct,
-          savingsPct: rule.savingsPct,
-          emergencyShareOfSavingsPct: rule.emergencyShareOfSavingsPct,
-          usdShareOfSavingsPct: rule.usdShareOfSavingsPct,
-          isActive: true,
-        },
-      });
-
-      return tx.savingsPlan.update({
-        where: { id: planRow.id },
-        data: {
-          stage: domainPlan.stage,
-          targetEmergencyMonths: domainPlan.targetEmergencyMonths,
-          fixedExpensesReference: domainPlan.fixedExpensesReference.toFixed(),
-          currency,
-        },
-        include: {
-          rules: { where: { isActive: true }, orderBy: { createdAt: 'desc' }, take: 1 },
-        },
-      });
+    const updated = await this.allocationRepo.saveConfiguredSavingsPlan({
+      planId: planRow.id,
+      stage: domainPlan.stage,
+      targetEmergencyMonths: domainPlan.targetEmergencyMonths,
+      fixedExpensesReference: domainPlan.fixedExpensesReference.toFixed(),
+      currency,
+      ruleName: `Regla ${rule.fixedPct}/${rule.freeSpendingPct}/${rule.savingsPct}`,
+      rule: {
+        fixedPct: rule.fixedPct,
+        freeSpendingPct: rule.freeSpendingPct,
+        savingsPct: rule.savingsPct,
+        emergencyShareOfSavingsPct: rule.emergencyShareOfSavingsPct,
+        usdShareOfSavingsPct: rule.usdShareOfSavingsPct,
+      },
     });
 
     return this.mapSavingsPlan(updated);
   }
 
-  public async listIncomeSources(userId: string, workspaceId: string): Promise<IncomeSourceDTO[]> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
-    const sources = await this.prisma.incomeSource.findMany({
-      where: { workspaceId },
-      orderBy: { createdAt: 'desc' },
+  public async confirmSavingsPlanStage(
+    userId: string,
+    workspaceId: string,
+    rawInput: ConfirmSavingsStageInput,
+  ): Promise<SavingsPlanDTO> {
+    const input = validateInput(ConfirmSavingsStageSchema, rawInput);
+    const membership = await this.requireAccess(userId, workspaceId);
+    if (membership.workspace.type === 'SHARED' && membership.role !== 'OWNER') {
+      throw new ForbiddenError(
+        'Solo el owner del workspace compartido puede cambiar la etapa del plan',
+        'NOT_WORKSPACE_OWNER',
+      );
+    }
+
+    const planRow = await this.allocationRepo.getSavingsPlan(workspaceId);
+    if (!planRow || !planRow.rules[0]) {
+      throw new NotFoundError('Plan de ahorro no encontrado', 'SAVINGS_PLAN_NOT_FOUND');
+    }
+
+    const currency = planRow.currency === 'USD' ? 'USD' : 'ARS';
+    const rule = AllocationRule.create(planRow.rules[0]);
+
+    const domainPlan = SavingsPlan.reconstitute(planRow.id, {
+      workspaceId,
+      stage: planRow.stage,
+      targetEmergencyMonths: planRow.targetEmergencyMonths,
+      fixedExpensesReference: Money.from(planRow.fixedExpensesReference, currency),
+      rule,
     });
-    return sources.map((s) => this.mapIncomeSource(s));
+
+    domainPlan.confirmStageTransition(input.targetStage);
+    const updated = await this.allocationRepo.updateSavingsPlanStage(planRow.id, domainPlan.stage);
+    return this.mapSavingsPlan(updated);
+  }
+
+  public async listIncomeSources(userId: string, workspaceId: string): Promise<IncomeSourceDTO[]> {
+    await this.requireAccess(userId, workspaceId);
+    const rows = await this.allocationRepo.listIncomeSources(workspaceId);
+    return rows.map((r) => this.mapIncomeSource(r));
   }
 
   public async upsertIncomeSource(
     userId: string,
     workspaceId: string,
-    input: UpsertIncomeSourceInput,
+    rawInput: UpsertIncomeSourceInput,
   ): Promise<IncomeSourceDTO> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
+    const input = validateInput(UpsertIncomeSourceSchema, rawInput);
+    await this.requireAccess(userId, workspaceId);
 
-    if (input.kind === 'FIXED' && !input.fixedAmount) {
-      throw new ValidationError('Una fuente fija requiere monto base', 'FIXED_AMOUNT_REQUIRED');
-    }
     if (input.kind === 'HOURLY_POOL' && (!input.projects || input.projects.length === 0)) {
-      throw new ValidationError('Una fuente HOURLY_POOL requiere al menos un proyecto', 'POOL_PROJECTS_REQUIRED');
+      throw new ValidationError(
+        'Una fuente HOURLY_POOL requiere al menos un proyecto en la grilla',
+        'EMPTY_PROJECT_POOL',
+      );
+    }
+    if (input.kind === 'FIXED' && !input.fixedAmount) {
+      throw new ValidationError('Una fuente FIXED requiere un monto fijo', 'FIXED_AMOUNT_REQUIRED');
     }
 
-    const configJson = { projects: input.projects ?? [] } as unknown as Prisma.InputJsonValue;
-
-    const baseData = {
+    const source = await this.allocationRepo.upsertIncomeSource({
+      id: input.id,
+      workspaceId,
       name: input.name,
       kind: input.kind,
-      currency: input.currency ?? (input.kind === 'HOURLY_POOL' ? 'USD' : 'ARS'),
+      currency: input.currency ?? 'USD',
       fixedAmount: input.fixedAmount ?? null,
-      configJson,
+      projects: input.projects ?? [],
       salesCommissionPct: input.salesCommissionPct ?? '0',
       companyReinvestmentPct: input.companyReinvestmentPct ?? '0',
       expectedMinHours: input.expectedMinHours ?? null,
       expectedMaxHours: input.expectedMaxHours ?? null,
-    };
+    });
 
-    let row;
-    if (input.id) {
-      const existing = await this.prisma.incomeSource.findFirst({
-        where: { id: input.id, workspaceId },
-      });
-      if (!existing) {
-        throw new NotFoundError('Fuente de ingreso no encontrada', 'INCOME_SOURCE_NOT_FOUND');
-      }
-      row = await this.prisma.incomeSource.update({
-        where: { id: input.id },
-        data: baseData,
-      });
-    } else {
-      row = await this.prisma.incomeSource.create({
-        data: {
-          workspaceId,
-          ...baseData,
-        },
-      });
+    if (!source) {
+      throw new NotFoundError('Fuente de ingreso no encontrada en este workspace', 'INCOME_SOURCE_NOT_FOUND');
     }
 
-    return this.mapIncomeSource(row);
+    return this.mapIncomeSource(source);
   }
 
   public async listIncomeEvents(userId: string, workspaceId: string): Promise<IncomeEventDTO[]> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
-    const events = await this.prisma.incomeEvent.findMany({
-      where: { workspaceId },
-      include: { incomeSource: true },
-      orderBy: { occurredAt: 'desc' },
-      take: 50,
-    });
-    return events.map((ev) => this.mapIncomeEvent(ev));
+    await this.requireAccess(userId, workspaceId);
+    const rows = await this.allocationRepo.listIncomeEvents(workspaceId);
+    return rows.map((r) => this.mapIncomeEvent(r));
   }
 
   public async recordAndAllocateIncome(
     userId: string,
     workspaceId: string,
-    input: RecordIncomeInput,
+    rawInput: RecordIncomeInput,
   ): Promise<IncomeEventDTO> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
+    const input = validateInput(RecordIncomeSchema, rawInput);
+    await this.requireAccess(userId, workspaceId);
 
-    const source = await this.prisma.incomeSource.findFirst({
-      where: { id: input.incomeSourceId, workspaceId },
-    });
+    const source = await this.allocationRepo.findIncomeSource(workspaceId, input.incomeSourceId);
     if (!source) {
       throw new NotFoundError('Fuente de ingreso no encontrada', 'INCOME_SOURCE_NOT_FOUND');
     }
 
-    const planRow = await this.prisma.savingsPlan.findUnique({
-      where: { workspaceId },
-      include: {
-        rules: { where: { isActive: true }, orderBy: { createdAt: 'desc' }, take: 1 },
-      },
-    });
+    const planRow = await this.allocationRepo.getSavingsPlan(workspaceId);
     if (!planRow || !planRow.rules[0]) {
       throw new NotFoundError('Regla de asignacion no configurada', 'ALLOCATION_RULE_NOT_FOUND');
     }
 
-    const activeRule = planRow.rules[0];
-    const rule = AllocationRule.create({
-      fixedPct: activeRule.fixedPct.toFixed(2),
-      freeSpendingPct: activeRule.freeSpendingPct.toFixed(2),
-      savingsPct: activeRule.savingsPct.toFixed(2),
-      emergencyShareOfSavingsPct: activeRule.emergencyShareOfSavingsPct.toFixed(2),
-      usdShareOfSavingsPct: activeRule.usdShareOfSavingsPct.toFixed(2),
-    });
+    const rule = AllocationRule.create(planRow.rules[0]);
 
     const fxRateUsed =
       input.fxRateOverride ??
@@ -236,10 +226,7 @@ export class IncomeAllocationAppService {
         input.fxRateType === 'MANUAL' ? 'OFICIAL' : (input.fxRateType ?? 'OFICIAL'),
       ));
 
-    const occurredAt = input.occurredAt ? new Date(input.occurredAt) : new Date();
-    if (Number.isNaN(occurredAt.getTime())) {
-      throw new ValidationError('Fecha de ingreso invalida', 'INVALID_DATE');
-    }
+    const occurredAt = input.occurredAt ? parseArgentinaInputDate(input.occurredAt) : new Date();
     const sourceCurrency = source.currency === 'USD' ? 'USD' : 'ARS';
 
     let hoursWorked: string | null = null;
@@ -254,13 +241,12 @@ export class IncomeAllocationAppService {
       if (!input.hoursWorked) {
         throw new ValidationError('Debes indicar las horas trabajadas del periodo', 'HOURS_REQUIRED');
       }
-      const savedConfig = source.configJson as { projects?: HourlyPoolProjectInput[] };
-      const projects = input.projectsOverride ?? savedConfig.projects ?? [];
+      const projects = input.projectsOverride ?? source.projects;
       const calc = calculateHourlyPoolIncome({
         projects,
         personalHoursWorked: input.hoursWorked,
-        salesCommissionPct: source.salesCommissionPct.toFixed(2),
-        companyReinvestmentPct: source.companyReinvestmentPct.toFixed(2),
+        salesCommissionPct: source.salesCommissionPct,
+        companyReinvestmentPct: source.companyReinvestmentPct,
         fxRateToArs: fxRateUsed,
       });
 
@@ -272,7 +258,7 @@ export class IncomeAllocationAppService {
       netAmount = calc.netTakeHomeUsd;
       netArsEquivalent = calc.netTakeHomeArs;
     } else {
-      const baseAmount = input.grossAmountOverride ?? source.fixedAmount?.toFixed(2);
+      const baseAmount = input.grossAmountOverride ?? source.fixedAmount;
       if (!baseAmount) {
         throw new ValidationError('Monto requerido para fuente fija', 'AMOUNT_REQUIRED');
       }
@@ -283,82 +269,42 @@ export class IncomeAllocationAppService {
           : netAmount;
     }
 
-    // Ejecutamos la distribucion en ARS (moneda operativa del presupuesto libre local)
-    const dist = rule.distribute(netArsEquivalent);
+    const planCurrency = planRow.currency === 'USD' ? 'USD' : 'ARS';
+    const allocationBaseMoney =
+      planCurrency === 'USD'
+        ? netArsEquivalent.convert(fxRateUsed, 'USD', 'DIVIDE')
+        : netArsEquivalent;
+
+    const dist = rule.distribute(allocationBaseMoney);
     const allocation: AllocationBreakdownDTO = {
       fixedAmount: dist.fixed.toFixed(),
       freeSpendingAmount: dist.freeSpending.toFixed(),
       savingsAmount: dist.savings.toFixed(),
       emergencyBucketAmount: dist.emergencyBucket.toFixed(),
       usdBucketAmount: dist.usdBucket.toFixed(),
-      currency: 'ARS',
+      currency: planCurrency,
     };
 
-    const dateKey = toArgentinaDateKey(occurredAt);
-    const [yearStr, monthStr] = dateKey.split('-');
-    const year = Number.parseInt(yearStr ?? '2026', 10);
-    const month = Number.parseInt(monthStr ?? '1', 10);
-    const periodStartDate = new Date(Date.UTC(year, month - 1, 1));
-    const periodEndDate = endOfArgentinaMonthUtc(year, month);
-
-    const created = await this.prisma.$transaction(async (tx) => {
-      const event = await tx.incomeEvent.create({
-        data: {
-          workspaceId,
-          incomeSourceId: source.id,
-          status: 'ALLOCATED',
-          hoursWorked,
-          grossUsd,
-          commissionUsd,
-          companyReinvestmentUsd,
-          companyReinvestmentArs,
-          netAmount: netAmount.toFixed(),
-          currency: netAmount.currency,
-          fxRateUsed,
-          netArsEquivalent: netArsEquivalent.toFixed(),
-          allocationJson: allocation as unknown as Prisma.InputJsonValue,
-          notes: input.notes ?? null,
-          occurredAt,
-        },
-        include: { incomeSource: true },
-      });
-
-      const existingBudget = await tx.freeSpendingBudget.findUnique({
-        where: { workspaceId_periodStartDate: { workspaceId, periodStartDate } },
-      });
-
-      if (existingBudget) {
-        const nextInitial = new Decimal(existingBudget.initialAmount.toFixed(2)).plus(
-          allocation.freeSpendingAmount,
-        );
-        const nextRemaining = new Decimal(existingBudget.remainingAmount.toFixed(2)).plus(
-          allocation.freeSpendingAmount,
-        );
-        await tx.freeSpendingBudget.update({
-          where: { id: existingBudget.id },
-          data: {
-            initialAmount: nextInitial.toFixed(2),
-            remainingAmount: nextRemaining.toFixed(2),
-          },
-        });
-      } else {
-        await tx.freeSpendingBudget.create({
-          data: {
-            workspaceId,
-            periodStartDate,
-            periodEndDate: new Date(Date.UTC(year, month, 0)),
-            currency: 'ARS',
-            initialAmount: allocation.freeSpendingAmount,
-            remainingAmount: allocation.freeSpendingAmount,
-          },
-        });
-      }
-
-      // Guardamos referencia de startOfArgentinaMonthUtc para consistencia si se audita
-      void startOfArgentinaMonthUtc(year, month);
-      void periodEndDate;
-
-      return event;
+    const { periodStartDate, periodEndDate } = this.getPeriodBounds(occurredAt);
+    const created = await this.allocationRepo.recordIncomeAndCreditBudget({
+      workspaceId,
+      incomeSourceId: source.id,
+      hoursWorked,
+      grossUsd,
+      commissionUsd,
+      companyReinvestmentUsd,
+      companyReinvestmentArs,
+      netAmount: netAmount.toFixed(),
+      currency: netAmount.currency === 'USD' ? 'USD' : 'ARS',
+      fxRateUsed,
+      netArsEquivalent: netArsEquivalent.toFixed(),
+      allocationJson: allocation,
+      notes: input.notes ?? null,
+      occurredAt,
+      periodStartDate,
+      periodEndDate,
+      budgetCurrency: planCurrency,
+      freeSpendingAmount: allocation.freeSpendingAmount,
     });
 
     return this.mapIncomeEvent(created);
@@ -369,23 +315,18 @@ export class IncomeAllocationAppService {
     workspaceId: string,
     asOf: Date = new Date(),
   ): Promise<FreeSpendingStatusDTO> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
-
+    const membership = await this.requireAccess(userId, workspaceId);
     const { periodStartDate, periodEndDate } = this.getPeriodBounds(asOf);
-    const budget = await this.prisma.freeSpendingBudget.findUnique({
-      where: { workspaceId_periodStartDate: { workspaceId, periodStartDate } },
-      include: {
-        expenses: { orderBy: { occurredAt: 'desc' }, take: 20 },
-      },
-    });
+    const budget = await this.allocationRepo.getFreeSpendingBudget(workspaceId, periodStartDate);
 
     if (!budget) {
-      const allowances = calculateFreeSpendingAllowances(Money.zero('ARS'), asOf);
+      const defaultCurrency = membership.workspace.baseCurrency === 'USD' ? 'USD' : 'ARS';
+      const allowances = calculateFreeSpendingAllowances(Money.zero(defaultCurrency), asOf);
       return {
         budgetId: null,
         periodStartDate: periodStartDate.toISOString().slice(0, 10),
         periodEndDate: periodEndDate.toISOString().slice(0, 10),
-        currency: 'ARS',
+        currency: defaultCurrency,
         initialAmount: '0.00',
         remainingAmount: '0.00',
         dailyAllowance: allowances.dailyAllowance.toFixed(),
@@ -395,22 +336,23 @@ export class IncomeAllocationAppService {
       };
     }
 
-    const remainingMoney = Money.from(budget.remainingAmount.toFixed(2), 'ARS');
+    const budgetCurrency = budget.currency === 'USD' ? 'USD' : 'ARS';
+    const remainingMoney = Money.from(budget.remainingAmount, budgetCurrency);
     const allowances = calculateFreeSpendingAllowances(remainingMoney, asOf);
 
     return {
       budgetId: budget.id,
       periodStartDate: budget.periodStartDate.toISOString().slice(0, 10),
       periodEndDate: budget.periodEndDate.toISOString().slice(0, 10),
-      currency: 'ARS',
-      initialAmount: budget.initialAmount.toFixed(2),
+      currency: budgetCurrency,
+      initialAmount: budget.initialAmount,
       remainingAmount: remainingMoney.toFixed(),
       dailyAllowance: allowances.dailyAllowance.toFixed(),
       weeklyAllowance: allowances.weeklyAllowance.toFixed(),
       daysRemainingInMonth: allowances.daysRemainingInMonth,
       recentExpenses: budget.expenses.map((e) => ({
         id: e.id,
-        amount: e.amount.toFixed(2),
+        amount: e.amount,
         label: e.label,
         occurredAt: e.occurredAt.toISOString(),
       })),
@@ -420,47 +362,22 @@ export class IncomeAllocationAppService {
   public async addQuickExpense(
     userId: string,
     workspaceId: string,
-    input: AddQuickExpenseInput,
+    rawInput: AddQuickExpenseInput,
   ): Promise<FreeSpendingStatusDTO> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
-    const now = input.occurredAt ? new Date(input.occurredAt) : new Date();
-    if (Number.isNaN(now.getTime())) {
-      throw new ValidationError('Fecha de gasto invalida', 'INVALID_DATE');
-    }
+    const input = validateInput(AddQuickExpenseSchema, rawInput);
+    const membership = await this.requireAccess(userId, workspaceId);
+    const defaultCurrency = membership.workspace.baseCurrency === 'USD' ? 'USD' : 'ARS';
+    const now = input.occurredAt ? parseArgentinaInputDate(input.occurredAt) : new Date();
     const { periodStartDate, periodEndDate } = this.getPeriodBounds(now);
 
-    await this.prisma.$transaction(async (tx) => {
-      let budget = await tx.freeSpendingBudget.findUnique({
-        where: { workspaceId_periodStartDate: { workspaceId, periodStartDate } },
-      });
-
-      if (!budget) {
-        budget = await tx.freeSpendingBudget.create({
-          data: {
-            workspaceId,
-            periodStartDate,
-            periodEndDate,
-            currency: 'ARS',
-            initialAmount: '0.00',
-            remainingAmount: '0.00',
-          },
-        });
-      }
-
-      const nextRemaining = new Decimal(budget.remainingAmount.toFixed(2)).minus(input.amount);
-      await tx.freeSpendingBudget.update({
-        where: { id: budget.id },
-        data: { remainingAmount: nextRemaining.toFixed(2) },
-      });
-
-      await tx.quickExpense.create({
-        data: {
-          freeSpendingBudgetId: budget.id,
-          amount: input.amount,
-          label: input.label?.trim() || 'Gasto rapido',
-          occurredAt: now,
-        },
-      });
+    await this.allocationRepo.addQuickExpense({
+      workspaceId,
+      periodStartDate,
+      periodEndDate,
+      defaultCurrency,
+      amount: input.amount,
+      label: input.label?.trim() || 'Gasto rapido',
+      occurredAt: now,
     });
 
     return this.getFreeSpendingStatus(userId, workspaceId, now);
@@ -469,53 +386,37 @@ export class IncomeAllocationAppService {
   public async reconcileFreeSpendingBalance(
     userId: string,
     workspaceId: string,
-    input: ReconcileFreeSpendingInput,
+    rawInput: ReconcileFreeSpendingInput,
   ): Promise<FreeSpendingStatusDTO> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
+    const input = validateInput(ReconcileFreeSpendingSchema, rawInput);
+    const membership = await this.requireAccess(userId, workspaceId);
+    const defaultCurrency = membership.workspace.baseCurrency === 'USD' ? 'USD' : 'ARS';
     const now = new Date();
     const { periodStartDate, periodEndDate } = this.getPeriodBounds(now);
 
-    await this.prisma.$transaction(async (tx) => {
-      const existing = await tx.freeSpendingBudget.findUnique({
-        where: { workspaceId_periodStartDate: { workspaceId, periodStartDate } },
-      });
-
-      if (!existing) {
-        await tx.freeSpendingBudget.create({
-          data: {
-            workspaceId,
-            periodStartDate,
-            periodEndDate,
-            currency: 'ARS',
-            initialAmount: input.actualRemainingAmount,
-            remainingAmount: input.actualRemainingAmount,
-          },
-        });
-        return;
-      }
-
-      const prev = new Decimal(existing.remainingAmount.toFixed(2));
-      const actual = new Decimal(input.actualRemainingAmount);
-      const diff = prev.minus(actual);
-
-      await tx.freeSpendingBudget.update({
-        where: { id: existing.id },
-        data: { remainingAmount: actual.toFixed(2) },
-      });
-
-      if (!diff.isZero()) {
-        await tx.quickExpense.create({
-          data: {
-            freeSpendingBudgetId: existing.id,
-            amount: diff.toFixed(2),
-            label: input.note?.trim() || 'Ajuste saldo semanal',
-            occurredAt: now,
-          },
-        });
-      }
+    await this.allocationRepo.reconcileFreeSpendingBudget({
+      workspaceId,
+      periodStartDate,
+      periodEndDate,
+      defaultCurrency,
+      actualRemainingAmount: input.actualRemainingAmount,
+      note: input.note?.trim() || 'Ajuste saldo semanal',
+      now,
     });
 
     return this.getFreeSpendingStatus(userId, workspaceId, now);
+  }
+
+  private async requireAccess(userId: string, workspaceId: string): Promise<WorkspaceAccessRecord> {
+    const membership = await this.allocationRepo.getWorkspaceAccess(userId, workspaceId);
+    if (!membership) {
+      const exists = await this.allocationRepo.workspaceExists(workspaceId);
+      if (!exists) {
+        throw new NotFoundError('Workspace no encontrado', 'WORKSPACE_NOT_FOUND');
+      }
+      throw new ForbiddenError('No tenes acceso a este workspace', 'WORKSPACE_ACCESS_DENIED');
+    }
+    return membership;
   }
 
   private getPeriodBounds(date: Date): { periodStartDate: Date; periodEndDate: Date } {
@@ -529,106 +430,59 @@ export class IncomeAllocationAppService {
     };
   }
 
-  private mapSavingsPlan(plan: {
-    id: string;
-    workspaceId: string;
-    stage: SavingsPlanDTO['stage'];
-    targetEmergencyMonths: number;
-    fixedExpensesReference: { toFixed: (d?: number) => string };
-    currency: string;
-    rules: Array<{
-      fixedPct: { toFixed: (d?: number) => string };
-      freeSpendingPct: { toFixed: (d?: number) => string };
-      savingsPct: { toFixed: (d?: number) => string };
-      emergencyShareOfSavingsPct: { toFixed: (d?: number) => string };
-      usdShareOfSavingsPct: { toFixed: (d?: number) => string };
-    }>;
-  }): SavingsPlanDTO {
+  private mapSavingsPlan(plan: SavingsPlanRecord): SavingsPlanDTO {
     const rule = plan.rules[0];
-    const target = new Decimal(plan.fixedExpensesReference.toFixed(2))
-      .times(plan.targetEmergencyMonths)
-      .toFixed(2);
+    const target = new Decimal(plan.fixedExpensesReference).times(plan.targetEmergencyMonths).toFixed(2);
     return {
       id: plan.id,
       workspaceId: plan.workspaceId,
       stage: plan.stage,
       targetEmergencyMonths: plan.targetEmergencyMonths,
-      fixedExpensesReference: plan.fixedExpensesReference.toFixed(2),
+      fixedExpensesReference: plan.fixedExpensesReference,
       targetEmergencyAmount: target,
       currency: plan.currency === 'USD' ? 'USD' : 'ARS',
       rule: {
-        fixedPct: rule?.fixedPct.toFixed(2) ?? '20.00',
-        freeSpendingPct: rule?.freeSpendingPct.toFixed(2) ?? '15.00',
-        savingsPct: rule?.savingsPct.toFixed(2) ?? '65.00',
-        emergencyShareOfSavingsPct: rule?.emergencyShareOfSavingsPct.toFixed(2) ?? '100.00',
-        usdShareOfSavingsPct: rule?.usdShareOfSavingsPct.toFixed(2) ?? '0.00',
+        fixedPct: rule?.fixedPct ?? '20.00',
+        freeSpendingPct: rule?.freeSpendingPct ?? '15.00',
+        savingsPct: rule?.savingsPct ?? '65.00',
+        emergencyShareOfSavingsPct: rule?.emergencyShareOfSavingsPct ?? '100.00',
+        usdShareOfSavingsPct: rule?.usdShareOfSavingsPct ?? '0.00',
       },
     };
   }
 
-  private mapIncomeSource(row: {
-    id: string;
-    workspaceId: string;
-    name: string;
-    kind: 'FIXED' | 'HOURLY_POOL';
-    currency: string;
-    fixedAmount: { toFixed: (d?: number) => string } | null;
-    configJson: unknown;
-    salesCommissionPct: { toFixed: (d?: number) => string };
-    companyReinvestmentPct: { toFixed: (d?: number) => string };
-    expectedMinHours: { toFixed: (d?: number) => string } | null;
-    expectedMaxHours: { toFixed: (d?: number) => string } | null;
-  }): IncomeSourceDTO {
-    const cfg = (row.configJson ?? {}) as { projects?: HourlyPoolProjectInput[] };
+  private mapIncomeSource(row: IncomeSourceRecord): IncomeSourceDTO {
     return {
       id: row.id,
       workspaceId: row.workspaceId,
       name: row.name,
       kind: row.kind,
       currency: row.currency === 'USD' ? 'USD' : 'ARS',
-      fixedAmount: row.fixedAmount ? row.fixedAmount.toFixed(2) : null,
-      projects: cfg.projects ?? [],
-      salesCommissionPct: row.salesCommissionPct.toFixed(2),
-      companyReinvestmentPct: row.companyReinvestmentPct.toFixed(2),
-      expectedMinHours: row.expectedMinHours ? row.expectedMinHours.toFixed(2) : null,
-      expectedMaxHours: row.expectedMaxHours ? row.expectedMaxHours.toFixed(2) : null,
+      fixedAmount: row.fixedAmount,
+      projects: row.projects,
+      salesCommissionPct: row.salesCommissionPct,
+      companyReinvestmentPct: row.companyReinvestmentPct,
+      expectedMinHours: row.expectedMinHours,
+      expectedMaxHours: row.expectedMaxHours,
     };
   }
 
-  private mapIncomeEvent(row: {
-    id: string;
-    workspaceId: string;
-    incomeSourceId: string;
-    incomeSource: { name: string };
-    status: IncomeEventDTO['status'];
-    hoursWorked: { toFixed: (d?: number) => string } | null;
-    grossUsd: { toFixed: (d?: number) => string } | null;
-    commissionUsd: { toFixed: (d?: number) => string } | null;
-    companyReinvestmentUsd: { toFixed: (d?: number) => string } | null;
-    companyReinvestmentArs: { toFixed: (d?: number) => string } | null;
-    netAmount: { toFixed: (d?: number) => string };
-    currency: string;
-    fxRateUsed: { toFixed: (d?: number) => string };
-    netArsEquivalent: { toFixed: (d?: number) => string };
-    allocationJson: unknown;
-    occurredAt: Date;
-    notes: string | null;
-  }): IncomeEventDTO {
+  private mapIncomeEvent(row: IncomeEventRecord): IncomeEventDTO {
     return {
       id: row.id,
       workspaceId: row.workspaceId,
       incomeSourceId: row.incomeSourceId,
-      incomeSourceName: row.incomeSource.name,
+      incomeSourceName: row.incomeSourceName,
       status: row.status,
-      hoursWorked: row.hoursWorked ? row.hoursWorked.toFixed(2) : null,
-      grossUsd: row.grossUsd ? row.grossUsd.toFixed(2) : null,
-      commissionUsd: row.commissionUsd ? row.commissionUsd.toFixed(2) : null,
-      companyReinvestmentUsd: row.companyReinvestmentUsd ? row.companyReinvestmentUsd.toFixed(2) : null,
-      companyReinvestmentArs: row.companyReinvestmentArs ? row.companyReinvestmentArs.toFixed(2) : null,
-      netAmount: row.netAmount.toFixed(2),
+      hoursWorked: row.hoursWorked,
+      grossUsd: row.grossUsd,
+      commissionUsd: row.commissionUsd,
+      companyReinvestmentUsd: row.companyReinvestmentUsd,
+      companyReinvestmentArs: row.companyReinvestmentArs,
+      netAmount: row.netAmount,
       currency: row.currency === 'USD' ? 'USD' : 'ARS',
-      fxRateUsed: row.fxRateUsed.toFixed(2),
-      netArsEquivalent: row.netArsEquivalent.toFixed(2),
+      fxRateUsed: row.fxRateUsed,
+      netArsEquivalent: row.netArsEquivalent,
       allocation: row.allocationJson as AllocationBreakdownDTO,
       occurredAt: row.occurredAt.toISOString(),
       notes: row.notes,

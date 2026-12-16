@@ -7,18 +7,19 @@ import {
 } from '@ahorroapp/core';
 
 describe('ScryptPasswordHasher & JwtHs512Provider (Crypto-Agility)', () => {
-  it('hashes and verifies passwords with versioned scrypt format', async () => {
+  it('hashes and verifies passwords with versioned scrypt format (N=32768) and supports legacy rehash', async () => {
     const hasher = new ScryptPasswordHasher();
     const hash = await hasher.hash('ClaveSegura2026!');
 
-    expect(hash.startsWith('scrypt$v1$16384$8$1$')).toBe(true);
+    expect(hash.startsWith('scrypt$v1$32768$8$1$')).toBe(true);
     expect(await hasher.verify('ClaveSegura2026!', hash)).toBe(true);
     expect(await hasher.verify('OtraClave', hash)).toBe(false);
     expect(hasher.needsRehash(hash)).toBe(false);
+    expect(hasher.needsRehash('scrypt$v1$16384$8$1$aa$bb')).toBe(true);
     expect(hasher.needsRehash('$2b$10$legacy')).toBe(true);
   });
 
-  it('signs and verifies HS512 access tokens and generates hashed refresh tokens', () => {
+  it('signs and verifies HS512 access tokens with issuer/audience and generates hashed refresh tokens', () => {
     const secret = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
     const jwt = new JwtHs512Provider(secret, 900);
 

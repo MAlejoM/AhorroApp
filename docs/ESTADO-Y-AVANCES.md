@@ -1,7 +1,7 @@
 # Estado Actual, Avances y Próximos Pasos — AhorroApp
 
 > **Última actualización:** 2026-12-16
-> **Rama activa:** `dev` (`origin/dev` en `MAlejoM/AhorroApp`, commit `75b9772`)
+> **Rama activa:** `dev` (`origin/dev` en `MAlejoM/AhorroApp`, base de código en `75b9772`)
 > Documento vivo para seguimiento técnico y gestión en **Notion**. Resume exactamente qué se construyó, qué fue auditado y verificado, qué brechas faltan cerrar y cuál es el orden recomendado para continuar.
 
 ---
@@ -11,18 +11,19 @@
 | Fase | Estado Actual | Resumen |
 |---|---|---|
 | **Fase 0 — Fundación Documental y DDD** | **100% Completada** | Visión, DDD, 6 máquinas de estado, C4, esquema ER, seguridad, compliance stores, manual base, 3 ADRs y hojas de ruta de Fases 1–5. |
-| **Fase 1 — Scaffolding e Infraestructura Base** | **100% Implementada y Auditada** | Monorepo `pnpm 12` (5 paquetes), Prisma dual (`ahorroapp` + `ahorroapp_logs`), `Money` (`decimal.js`), `Dates` UTC-3, `AES-256-GCM`, `CronHttpGuard`, `AsyncBatchTransport` event-driven, Docker Compose, Husky y CI. |
-| **Fase 2 — MVP Core ("Pagate a vos mismo primero")** | **Implementada y Auditada (Pendiente DB en vivo + QA)** | Auth `scrypt` + JWT `HS512`, `Delete Account` in-app, Workspaces `PERSONAL`/`SHARED`, motor `HOURLY_POOL` + `SavingsPlanStage`, Presupuesto Libre dual, FCI TNA diario, `DolarApi`, Simulador SVG (`react-native-svg`) y 6 tabs Expo. |
-| **Fase 3 — Conectores Híbridos y Smart Import** | **Documentada (Resumen listo para `/grill-me`)** | Pendiente diseño detallado e implementación de Binance/PPI Read-Only, Cron HTTP y Smart Import en Cloudflare R2. |
+| **Fase 1 — Scaffolding e Infraestructura Base** | **Implementada (pendiente restaurar `logs/schema.prisma` + migraciones)** | Monorepo `pnpm 12` (5 paquetes), Prisma dual (`ahorroapp` + `ahorroapp_logs`, aunque `core/prisma/logs/schema.prisma` quedó excluido por `.gitignore`), `Money` (`decimal.js`), `Dates` UTC-3, `AES-256-GCM`, `CronHttpGuard`, `AsyncBatchTransport`, Docker Compose, Husky y CI. |
+| **Fase 2 — MVP Core ("Pagate a vos mismo primero")** | **Implementada (auditoría 2026-12-16 detectó brechas críticas -> ver Fase 2.5)** | Auth `scrypt` + JWT `HS512`, `Delete Account`, Workspaces `PERSONAL`/`SHARED`, motor `HOURLY_POOL` + `SavingsPlanStage`, Presupuesto Libre dual, FCI TNA diario, `DolarApi`, Simulador SVG y 6 tabs Expo. |
+| **Fase 2.5 — Hardening de Seguridad, Refactor Hexagonal/DDD y Balance Real Editable** | **Código y Docs Completados (pendiente Docker `:5437` para migraciones e integración)** | Restaura `logs/schema.prisma`, endurece Auth (Resend, cookie `HttpOnly` Web, refresh atómico, RBAC `SHARED`, `deleteAccount` seguro), completa DDD/repositorios al 100%, corrige valuación FX/cripto/alertas, des-hardcodea pantallas para balance real editable y sincroniza docs vivas. Ver [Fase 2.5](./fases/fase-2.5-hardening-mvp.md). |
+| **Fase 3 — Conectores Híbridos y Smart Import** | **En pausa (pendiente investigar APIs disponibles tras cerrar Fase 2.5)** | Documentada para futura evaluación; se retomará una vez relevadas las APIs reales disponibles para brokers/billeteras. |
 | **Fase 4 — QA en Pareja y Tiendas (Play/App Store)** | **Documentada (Resumen listo)** | Pendiente ejecución de QA real, assets, web legal, prueba cerrada Google Play (12 testers / 14 días) y TestFlight. |
 | **Fase 5 — Evolución y Comercialización** | **Documentada (Resumen listo)** | OAuth social (Google + Apple), notificaciones push, reportes PDF, IAP/RevenueCat y Data Room para venta. |
 
-### Estado Actual de Calidad y Verificación (Verificado tras último cambio en `75b9772`)
-- **Typecheck completo (`pnpm typecheck`):** **0 errores** en los 5 paquetes (`shared`, `core`, `back`, `mobile`, `tests`).
-- **Compilación (`pnpm build`):** **OK** (`shared`, `core`, `back`).
-- **Tests unitarios (`pnpm test:unit`):** **12 suites / 36 tests PASSED** en Vitest.
+### Estado Actual de Calidad y Verificación (Verificado tras cierre de Fase 2.5 en código)
+- **Prisma Generate (`pnpm prisma:generate`):** **OK** (esquema operacional + `logs/schema.prisma` restaurado).
+- **Compilación y Typecheck (`pnpm build` + `pnpm typecheck`):** **0 errores** en los 5 paquetes (`shared`, `core`, `back`, `mobile`, `tests`).
+- **Tests unitarios (`pnpm test:unit`):** ejecutados en Vitest tras los cambios de Fase 2.5 (ver resultado más reciente en el cierre de sesión).
 - **Compilación Expo Web (`pnpm export:web`):** **OK (`Exported: dist`)** — 20 rutas estáticas generadas con NativeWind v4 + `react-native-svg` + `@ahorroapp/shared`.
-- **Tests de integración (`pnpm test:integration`):** **Pendiente de ejecución local** porque Docker Desktop no estaba iniciado durante las sesiones de build; requiere levantar Postgres (`:5437`) y correr migraciones/push de esquema.
+- **Tests de integración y migraciones (`pnpm test:integration` / `prisma migrate dev`):** suite [phase2-flows.test.ts](../tests/integration/phase2-flows.test.ts) + [health.test.ts](../tests/integration/health.test.ts) implementada; **pendiente de ejecución real contra Postgres `:5437` por Docker Desktop apagado en esta máquina**.
 
 ### Historial de Commits Recientes en `dev`
 1. `d65930f` — `chore: initialize Phase 0 architecture, DDD model, and roadmap docs`
@@ -89,52 +90,58 @@ Se construyó toda la base documental en Markdown compatible con Notion:
 
 ---
 
-## 3. Qué Falta Validar Antes de Dar por Cerrada al 100% la Fase 2
+## 3. Hallazgos de Auditoría Integral (2026-12-16) y Decisiones `/grill-me`
 
-1. **Migraciones Prisma reales:** aún no se ejecutó `prisma migrate dev` (operacional y logs) contra una base PostgreSQL real porque Docker Desktop estaba apagado.
-2. **Suite de integración completa contra PostgreSQL (`:5437`):** solo existe [health.test.ts](file:///Users/amartina/proy%20personales/AhorroApp/tests/integration/health.test.ts). Falta correrla y agregar tests de integración que prueben en DB real el flujo completo de Fase 2 (registro, login, rotación/reuso de refresh token, pool `HOURLY_POOL`, presupuesto libre, FCI, workspace compartido `SHARED` y `deleteAccount`).
-3. **Prueba funcional end-to-end en navegador y celular:** verificar que los formularios, teclado numérico en iOS/Android, cambio de workspace y flujo completo funcionen sin fricciones al usar la app en vivo.
+Además de las migraciones y pruebas en vivo pendientes, la auditoría profunda sobre arquitectura, seguridad, dominio financiero, app móvil y cobertura de tests detectó brechas que bloquean el uso real y el despliegue seguro:
+
+### 3.1. Brechas Detectadas en la Auditoría
+1. **Infraestructura y Neon Free Tier (Crítico):**
+   - `.gitignore` (`logs/`) excluyó `core/prisma/logs/schema.prisma` y no existen migraciones en `core/prisma/migrations/`.
+   - `DolarApiProvider` valida frescura contra `fechaActualizacion` del proveedor externo (vieja noches/fines de semana) y `getCopilotSummary` dispara 3 llamadas HTTP y 12 inserts duplicados en `fx_rates` por carga del dashboard.
+   - `HealthChecker` pinguea `logsPrisma` en cada `/api/health` incluso con `LOG_TO_DB=false`, despertando Neon innecesariamente.
+2. **Seguridad, Auth y Espacios Compartidos (Alto):**
+   - Rotación de refresh token con race condition (no transaccional) y falso positivo post-logout que revoca todas las sesiones; autorización lanza `401` (`UnauthorizedError`) en lugar de `403` (`ForbiddenError`).
+   - Faltan verificación de email, flujo de recuperación/cambio de contraseña, `maxLength` en `LoginSchema`/`DeleteAccountSchema` (DoS por `scrypt`), rate limiters dedicados en `register`/`refresh`/`deleteAccount`/`invitations/accept` y códigos `SHARED` de 128 bits hasheados.
+   - `GET /copilot` mezcla cuentas `PRIVATE_TO_OWNER` al calcular y persistir `savingsPlan.stage` del espacio `SHARED`; cualquier `MEMBER` puede editar reglas estructurales; `deleteAccount` destruye su propio `AccountDeletionRequest`, aportes `GoalContribution` y cuentas `WORKSPACE_SHARED` por `ON DELETE CASCADE`.
+   - Para futuras integraciones: `AesGcmSecretCipher` ignora `keyVersion` y carece de AAD; `CronHttpGuard` permite replay dentro de los 5 min; `redact.ts` pierde `Symbol`s de Winston y corta en profundidad 6.
+3. **Arquitectura Hexagonal/DDD y Dominio Financiero (Alto):**
+   - Los 4 `AppService` inyectan `AppPrismaClient` directamente (sin repositorios ni `Entity<T>` para la mayoría de agregados) y `core/index.ts` exporta `prisma`.
+   - Las 3 `CoverageAlert` son código muerto (siempre `[]`); se mezcla `MEP` y `OFICIAL` en el cálculo de fondo de emergencia; `BTC`/`ETH` valúan en `0.00` y `USDT` ignora TNA; fechas `YYYY-MM-DD` se desplazan al mes anterior en UTC-3; `FreeSpendingBudget` hardcodea `'ARS'` y crea `QuickExpense` negativos al conciliar hacia arriba.
+4. **App Móvil y Tests (Alto):**
+   - Pantallas clave tienen datos personales hardcodeados (*Pool Geiko*, dólar `1618`, Mercado Pago `ARS` fijo), falta edición de `SavingsPlan` post-onboarding y UI de aportes a metas; `apiClient` cae a `http://localhost:3001` y desincroniza sesión cuando falla el refresh.
+   - **0 tests** para `AuthAppService`, `deleteAccount`, aislamiento `SHARED`, `IncomeAllocationAppService`, `PortfolioFxAppService`, controladores HTTP o repositorios contra PostgreSQL real.
+
+### 3.2. Decisiones Cerradas en `/grill-me` (Hoja de Ruta Fase 2.5)
+Todas las definiciones funcionales, de seguridad y arquitectura quedaron documentadas en detalle en [Fase 2.5 — Hardening, Refactor Hexagonal/DDD y Balance Real Editable](./fases/fase-2.5-hardening-mvp.md):
+- **Prioridad:** Cerrar **Fase 2.5** completa antes del deploy online; **Fase 3 queda en pausa** mientras se investigan las APIs disponibles.
+- **Auth & Email:** Integrar **Resend** (`IEmailSender`) para verificación de email, olvido/cambio de contraseña e invitaciones `SHARED` (128 bits SHA-256); usar **cookie `HttpOnly; Secure` en Web** (access token en memoria; `expo-secure-store` en nativo), tomando el patrón de **Kinesia Center** como referencia de diseño para endurecer el flujo de refresh.
+- **Espacios `SHARED` y Borrado:** Aislar `PRIVATE_TO_OWNER` de métricas compartidas, reservar gestión de miembros y edición de `SavingsPlan` al `OWNER`, anonimizar `AccountDeletionRequest`/`GoalContribution` al borrar cuenta y transferir `WORKSPACE_SHARED` al miembro restante.
+- **Balance Real Editable y Reglas:** CRUD completo y movimientos/transferencias entre cuentas sin obligar a imputar cada gasto diario; FX canónico por workspace (default `MEP`, `CRYPTO` en `USDT` con TNA, precio cacheado para `BTC`/`ETH` y las 3 alertas activas); `FreeSpendingBudget` con reset mensual a `0` y etapas del plan confirmadas por el usuario (`GET /copilot` 100% lectura pura).
+- **Infra y DDD:** Mantener Prisma dual + Neon + Fly.io + Cloudflare Pages, y completar refactor Hexagonal/DDD estricto (entidades `Entity<T>`, VOs, puertos y repositorios Prisma).
 
 ---
 
 ## 4. Con Qué Deberíamos Seguir (Hoja de Acción Priorizada)
 
-### Paso Siguiente Inmediato — Prioridad 1: Validación en Vivo de Fase 2 (Local)
-Antes de sumar la Fase 3, conviene confirmar que todo el flujo de Fase 2 funciona contra PostgreSQL real:
-1. **Encender Docker Desktop** y copiar `.env.example` a `.env` en la raíz (y `mobile/.env` si se apunta a IP local de la red para probar en celular físico).
-2. **Levantar Postgres y correr migraciones iniciales:**
-   ```bash
-   pnpm db:up
-   pnpm prisma:migrate
-   pnpm prisma:migrate:logs
-   ```
-3. **Levantar Postgres de test y correr integración:**
-   ```bash
-   pnpm test:db:up
-   pnpm --filter @ahorroapp/core exec prisma db push --schema=prisma/schema.prisma
-   pnpm --filter @ahorroapp/core exec prisma db push --schema=prisma/logs/schema.prisma
-   pnpm test:integration
-   ```
-4. **Sumar suite de integración de negocio de Fase 2** (`tests/integration/phase2-flows.test.ts`) cubriendo Auth, `HOURLY_POOL`, `FreeSpendingBudget`, FCI, `Workspace SHARED` y `DeleteAccount`.
-5. **Levantar la app en vivo y hacer smoke test:**
-   - Terminal 1: `pnpm dev:back`
-   - Terminal 2: `pnpm dev:web` (y `pnpm dev:mobile` con Expo Go en tu teléfono)
-   - Probar en vivo: Registro -> Onboarding `20/15/65` -> Crear cuenta FCI `26% TNA` -> Crear fuente `HOURLY_POOL` (133h) -> Liquidar `37.5h` -> Ver Disponible Hoy en tab *Libre* -> Crear `Workspace SHARED` e invitar cuenta de prueba de tu novia -> Probar *Eliminar mi cuenta* con un usuario de prueba.
+### Paso Siguiente Inmediato — Prioridad 1: Cierre operativo de Fase 2.5 (con Docker Desktop encendido)
+Toda la implementación de **2.5.1 a 2.5.5** en código y documentación ya fue completada en `dev`. Resta únicamente la validación contra PostgreSQL real cuando enciendas Docker Desktop:
+1. Iniciar **Docker Desktop** y levantar bases (`pnpm db:up` y `pnpm test:db:up`).
+2. Generar migraciones iniciales reales: `pnpm prisma:migrate` y `pnpm prisma:migrate:logs`.
+3. Ejecutar `pnpm test:integration` (`health.test.ts` + `phase2-flows.test.ts`) contra `:5437`.
+4. Correr smoke test en vivo (`pnpm dev:back` + `pnpm dev:web` / Expo Go).
 
 ### Prioridad 2: Despliegue Gratuito Costo \$0 para QA Real en Pareja
-Una vez validada en local, dejarla online para que vos y tu novia la usen en el día a día real:
+Una vez cerrada y verificada la Fase 2.5, dejar la app online para uso diario real:
 1. Crear 2 bases en **Neon Free Tier** (`ahorroapp` y `ahorroapp_logs`) y aplicar `pnpm prisma:deploy` con `DIRECT_URL`.
-2. Desplegar `back/` (Docker) en **Fly.io** o **Render** con las variables productivas (`MASTER_ENCRYPTION_KEY`, `JWT_SECRET`, `CRON_SECRET`).
-3. Desplegar `mobile/dist` (generado por `pnpm export:web`) en **Cloudflare Pages** (Web HTTPS con TLS 1.3 post-cuántico).
+2. Desplegar `back/` (Docker) en **Fly.io** (o VPS propio) con variables productivas (`MASTER_ENCRYPTION_KEY`, `JWT_SECRET`, `COOKIE_SECRET`, `RESEND_API_KEY`, `CRON_SECRET`).
+3. Desplegar `mobile/dist` (generado por `pnpm export:web`) en **Cloudflare Pages** (idealmente bajo dominio propio `app.tudominio` / `api.tudominio` para cookies `HttpOnly` first-party y Resend).
 4. Generar el primer build Android **`.apk` (`eas build -p android --profile preview`)** para instalar directo en el teléfono sin pasar todavía por Play Store.
 
-### Prioridad 3: Fase 3 — Conectores Híbridos y Smart Import
-1. Hacer **`/grill-me` técnico de Fase 3** sobre [fase-3-conectores-smart-import.md](file:///Users/amartina/proy%20personales/AhorroApp/docs/fases/fase-3-conectores-smart-import.md) para cerrar:
-   - Manejo de restricción de IP en Binance Read-Only desde Fly/Render.
-   - Credenciales Sandbox/Producción de PPI API.
-   - Formatos reales de CSV/PDF de **Mercado Pago** y **Cocos Capital** + proveedor de OCR/IA para capturas de pantalla.
-   - Bucket privado en **Cloudflare R2** y política de borrado inmediato de comprobantes.
-2. Implementar Nivel 1 (`BinanceReadOnlyConnector`, `PpiReadOnlyConnector` + Cron HTTP cada 6–12 hs) y Nivel 3 (`SmartImportJob` con revisión humana obligatoria) + tests contractuales con fixtures HTTP reales anonimizados.
+### Prioridad 3: Investigación de APIs y Fase 3 — Conectores Híbridos y Smart Import *(En Pausa)*
+Se retomará una vez validado el uso real de Fase 2.5 e investigadas las APIs disponibles ([fase-3-conectores-smart-import.md](./fases/fase-3-conectores-smart-import.md)):
+1. Relevar acceso real a APIs Read-Only disponibles (Binance, PPI u otras plataformas locales) y formatos de extractos/capturas.
+2. Ejecutar **`/grill-me` técnico de Fase 3** para cerrar restricciones IP, proveedor OCR/IA y bucket privado en **Cloudflare R2**.
+3. Implementar conectores Nivel 1 + Cron HTTP cada 6–12 hs y Nivel 3 (`SmartImportJob` con revisión humana obligatoria) + tests contractuales con fixtures HTTP reales.
 
 ### Prioridad 4: Fase 4 — QA Formal y Publicación en Play Store / App Store
 1. Definir si las cuentas de tiendas serán **personales independientes** (Google Play USD 25 + Apple Developer USD 99/año) o de **organización**.
@@ -144,7 +151,7 @@ Una vez validada en local, dejarla online para que vos y tu novia la usen en el 
 ### Prioridad 5: Fase 5 — Evolución y Comercialización
 1. Agregar Google Sign-In + **Sign in with Apple** (obligatorio en iOS cuando hay login social).
 2. Notificaciones push (cobro mensual, alerta de tasa FCI vs dólar, metas alcanzadas) y reportes PDF exportables.
-3. Evaluar suscripciones Pro (RevenueCat / IAP) y migración opcional a VPS si supera límites Free Tier.
+3. Evaluar suscripciones Pro (RevenueCat / IAP), vinculación opcional gasto-por-cuenta / división en grupo para público general y migración opcional a VPS si supera límites Free Tier.
 
 ---
 
@@ -152,11 +159,13 @@ Una vez validada en local, dejarla online para que vos y tu novia la usen en el 
 
 | Recurso / Cuenta | Costo | Cuándo se necesita |
 |---|---|---|
-| **Docker Desktop encendido en Mac** | \$0 | **Ya mismo (Prioridad 1)** para migraciones y tests de integración locales |
+| **Docker Desktop encendido (Windows / Mac)** | \$0 | **Ya mismo (Prioridad 1 — Fase 2.5)** para migraciones y tests de integración locales |
+| **Resend (Free Tier — 3.000 emails/mes)** | \$0 | **Prioridad 1 / 2 (Fase 2.5)** para verificación de email, reset de clave e invitaciones |
 | **Neon PostgreSQL (Free Tier)** | \$0 | **Prioridad 2** (entorno remoto `dev`/`tst`/`prd`) |
-| **Cloudflare (Pages + R2 Free Tier)** | \$0 | **Prioridad 2** (Web) y **Prioridad 3** (Smart Import R2) |
-| **Fly.io o Render (Contenedor Docker)** | \$0 – \$5/mes | **Prioridad 2** (hosting público del backend Express) |
+| **Cloudflare (Pages + DNS)** | \$0 | **Prioridad 2** (Web HTTPS y R2 en Fase 3) |
+| **Fly.io / Render / VPS propio (Docker)** | \$0 – \$5/mes | **Prioridad 2** (hosting público del backend Express) |
+| **Dominio propio *(Opcional recomendado)*** | ~\$10/año | **Prioridad 2** (cookies `HttpOnly` first-party en Web y dominio verificado en Resend) |
 | **Expo / EAS Account** | \$0 (Free Tier) | **Prioridad 2 / 4** (`.apk` preview y builds `.aab`/`.ipa`) |
-| **Binance & PPI API Keys (Read-Only)** | \$0 | **Prioridad 3** (pruebas reales de Nivel 1) |
 | **Google Play Console** | USD 25 (único pago) | **Prioridad 4** |
 | **Apple Developer Program** | USD 99 / año | **Prioridad 4** (TestFlight externo + App Store) |
+| **Binance & PPI API Keys (Read-Only)** | \$0 | **Prioridad 3 (En pausa)** — cuando se releven APIs disponibles para Fase 3 |

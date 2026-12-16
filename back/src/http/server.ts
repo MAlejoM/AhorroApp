@@ -8,7 +8,11 @@ async function bootstrap(): Promise<void> {
     databaseUrl: env.DATABASE_URL,
     logsDatabaseUrl: env.LOGS_DATABASE_URL,
     jwtSecret: env.JWT_SECRET,
+    jwtExpiresIn: env.JWT_EXPIRES_IN,
+    refreshTokenTtlDays: env.REFRESH_TOKEN_TTL_DAYS,
     masterEncryptionKey: env.MASTER_ENCRYPTION_KEY,
+    resendApiKey: env.RESEND_API_KEY,
+    emailFrom: env.EMAIL_FROM,
     logLevel: env.LOG_LEVEL,
     logConsole: env.LOG_CONSOLE,
     logToDb: env.LOG_TO_DB,
@@ -28,6 +32,8 @@ async function bootstrap(): Promise<void> {
     healthChecker: container.healthChecker,
     logger: container.appLogger.logger,
     cronSecret: env.CRON_SECRET,
+    cookieSecret: env.COOKIE_SECRET.trim() || env.JWT_SECRET,
+    refreshTtlDays: env.REFRESH_TOKEN_TTL_DAYS,
     corsOrigins,
     isProduction: env.NODE_ENV === 'production',
     trustProxy: env.RATE_LIMIT_TRUST_PROXY,
@@ -48,17 +54,33 @@ async function bootstrap(): Promise<void> {
       env: env.NODE_ENV,
     });
   });
+  server.requestTimeout = 30_000;
 
+  let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     container.appLogger.logger.info('server_shutting_down', { context: 'bootstrap', signal });
+    const forceTimer = setTimeout(() => {
+      process.exit(1);
+    }, 10_000);
+    forceTimer.unref();
+
     server.close(async () => {
       await container.dispose();
+      clearTimeout(forceTimer);
       process.exit(0);
     });
   };
 
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('unhandledRejection', (reason) => {
+    container.appLogger.logger.error('unhandled_rejection', {
+      context: 'bootstrap',
+      reason: reason instanceof Error ? reason.message : String(reason),
+    });
+  });
 }
 
 void bootstrap().catch((err) => {

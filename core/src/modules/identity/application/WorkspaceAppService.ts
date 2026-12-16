@@ -1,91 +1,70 @@
 import crypto from 'node:crypto';
 import Decimal from 'decimal.js';
-import type {
-  AcceptInvitationInput,
-  AddGoalContributionInput,
-  CreateInvitationInput,
-  CreateSharedGoalInput,
-  CreateSharedWorkspaceInput,
-  SharedGoalDTO,
-  WorkspaceInvitationDTO,
-  WorkspaceSummaryDTO,
+import {
+  AcceptInvitationSchema,
+  AddGoalContributionSchema,
+  CreateInvitationSchema,
+  CreateSharedGoalSchema,
+  CreateSharedWorkspaceSchema,
+  UpdateWorkspaceSettingsSchema,
+  type AcceptInvitationInput,
+  type AddGoalContributionInput,
+  type CreateInvitationInput,
+  type CreateSharedGoalInput,
+  type CreateSharedWorkspaceInput,
+  type SharedGoalDTO,
+  type UpdateWorkspaceSettingsInput,
+  type WorkspaceInvitationDTO,
+  type WorkspaceSummaryDTO,
 } from '@ahorroapp/shared';
-import type { AppPrismaClient } from '../../../infrastructure/prisma/client';
-import { NotFoundError, UnauthorizedError, ValidationError } from '../../../shared-kernel/Errors';
-import { assertWorkspaceAccess } from './workspaceAccess';
+import type { IEmailSender } from '../../../infrastructure/email/IEmailSender';
+import { NoopEmailSender } from '../../../infrastructure/email/NoopEmailSender';
+import { parseArgentinaInputDate } from '../../../shared-kernel/Dates';
+import { ForbiddenError, NotFoundError, ValidationError } from '../../../shared-kernel/Errors';
+import { validateInput } from '../../../shared-kernel/validateInput';
+import type {
+  IIdentityRepository,
+  SharedGoalRecord,
+  WorkspaceMembershipRecord,
+} from '../domain/IIdentityRepository';
 
 const INVITATION_TTL_HOURS = 72;
 
-export class WorkspaceAppService {
-  private readonly prisma: AppPrismaClient;
+function hashInviteCode(rawCode: string): string {
+  return crypto.createHash('sha256').update(rawCode.trim().toLowerCase()).digest('hex');
+}
 
-  constructor(prisma: AppPrismaClient) {
-    this.prisma = prisma;
+export class WorkspaceAppService {
+  private readonly identityRepo: IIdentityRepository;
+  private readonly emailSender: IEmailSender;
+
+  constructor(identityRepo: IIdentityRepository, emailSender: IEmailSender = new NoopEmailSender()) {
+    this.identityRepo = identityRepo;
+    this.emailSender = emailSender;
   }
 
   public async listWorkspaces(userId: string): Promise<WorkspaceSummaryDTO[]> {
-    const memberships = await this.prisma.workspaceMembership.findMany({
-      where: { userId },
-      include: { workspace: true },
-      orderBy: { joinedAt: 'asc' },
-    });
-
+    const memberships = await this.identityRepo.listUserMemberships(userId);
     return memberships.map((m) => ({
       id: m.workspace.id,
       name: m.workspace.name,
       type: m.workspace.type,
       baseCurrency: m.workspace.baseCurrency === 'USD' ? 'USD' : 'ARS',
       role: m.role,
+      canonicalFxRateType: m.workspace.canonicalFxRateType,
     }));
   }
 
   public async createSharedWorkspace(
     userId: string,
-    input: CreateSharedWorkspaceInput,
+    rawInput: CreateSharedWorkspaceInput,
   ): Promise<WorkspaceSummaryDTO> {
+    const input = validateInput(CreateSharedWorkspaceSchema, rawInput);
     const baseCurrency = input.baseCurrency ?? 'ARS';
-
-    const workspace = await this.prisma.$transaction(async (tx) => {
-      const ws = await tx.workspace.create({
-        data: {
-          name: input.name,
-          type: 'SHARED',
-          baseCurrency,
-        },
-      });
-
-      await tx.workspaceMembership.create({
-        data: {
-          workspaceId: ws.id,
-          userId,
-          role: 'OWNER',
-        },
-      });
-
-      const plan = await tx.savingsPlan.create({
-        data: {
-          workspaceId: ws.id,
-          stage: 'ONBOARDING',
-          targetEmergencyMonths: 3,
-          fixedExpensesReference: '0.00',
-          currency: baseCurrency,
-        },
-      });
-
-      await tx.allocationRule.create({
-        data: {
-          savingsPlanId: plan.id,
-          name: 'Regla compartida base',
-          fixedPct: '20.00',
-          freeSpendingPct: '15.00',
-          savingsPct: '65.00',
-          emergencyShareOfSavingsPct: '100.00',
-          usdShareOfSavingsPct: '0.00',
-          isActive: true,
-        },
-      });
-
-      return ws;
+    const workspace = await this.identityRepo.createSharedWorkspace({
+      userId,
+      name: input.name,
+      baseCurrency,
     });
 
     return {
@@ -94,147 +73,179 @@ export class WorkspaceAppService {
       type: workspace.type,
       baseCurrency: workspace.baseCurrency === 'USD' ? 'USD' : 'ARS',
       role: 'OWNER',
+      canonicalFxRateType: workspace.canonicalFxRateType,
+    };
+  }
+
+  public async updateWorkspaceSettings(
+    userId: string,
+    workspaceId: string,
+    rawInput: UpdateWorkspaceSettingsInput,
+  ): Promise<WorkspaceSummaryDTO> {
+    const input = validateInput(UpdateWorkspaceSettingsSchema, rawInput);
+    const membership = await this.requireMembership(userId, workspaceId);
+    if (membership.workspace.type === 'SHARED' && membership.role !== 'OWNER') {
+      throw new ForbiddenError(
+        'Solo el owner puede modificar la configuracion del workspace',
+        'NOT_WORKSPACE_OWNER',
+      );
+    }
+
+    const updated = await this.identityRepo.updateWorkspaceSettings(workspaceId, input);
+    return {
+      id: updated.id,
+      name: updated.name,
+      type: updated.type,
+      baseCurrency: updated.baseCurrency === 'USD' ? 'USD' : 'ARS',
+      role: membership.role,
+      canonicalFxRateType: updated.canonicalFxRateType,
     };
   }
 
   public async createInvitation(
     userId: string,
     workspaceId: string,
-    input: CreateInvitationInput,
+    rawInput: CreateInvitationInput,
   ): Promise<WorkspaceInvitationDTO> {
-    const membership = await assertWorkspaceAccess(this.prisma, userId, workspaceId);
+    const input = validateInput(CreateInvitationSchema, rawInput);
+    const membership = await this.requireMembership(userId, workspaceId);
     if (membership.workspace.type !== 'SHARED') {
-      throw new ValidationError('Solo se pueden enviar invitaciones a un workspace compartido', 'WORKSPACE_NOT_SHARED');
+      throw new ValidationError(
+        'Solo se pueden enviar invitaciones a un workspace compartido',
+        'WORKSPACE_NOT_SHARED',
+      );
     }
     if (membership.role !== 'OWNER') {
-      throw new UnauthorizedError('Solo el owner del workspace puede invitar miembros', 'NOT_WORKSPACE_OWNER');
+      throw new ForbiddenError(
+        'Solo el owner del workspace puede invitar miembros',
+        'NOT_WORKSPACE_OWNER',
+      );
     }
 
-    const inviteCode = crypto.randomBytes(4).toString('hex').toUpperCase();
-    const expiresAt = new Date(Date.now() + INVITATION_TTL_HOURS * 60 * 60 * 1000);
+    const inviter = await this.identityRepo.findUserById(userId);
+    const rawCode = crypto.randomBytes(16).toString('hex');
+    const tokenHash = hashInviteCode(rawCode);
+    const expiresAt = new Date(Date.now() + INVITATION_TTL_HOURS * 3600 * 1000);
+    const invitedEmail = input.invitedEmail.trim().toLowerCase();
 
-    const invitation = await this.prisma.workspaceInvitation.create({
-      data: {
-        workspaceId,
-        invitedEmail: input.invitedEmail.toLowerCase(),
-        inviteCode,
-        status: 'PENDING',
-        expiresAt,
-      },
+    const invitation = await this.identityRepo.createInvitation({
+      workspaceId,
+      invitedEmail,
+      tokenHash,
+      expiresAt,
+    });
+
+    await this.emailSender.sendWorkspaceInvitation({
+      to: invitedEmail,
+      workspaceName: membership.workspace.name,
+      inviterName: inviter?.displayName ?? 'Un miembro',
+      inviteCode: rawCode,
     });
 
     return {
       id: invitation.id,
       workspaceId: invitation.workspaceId,
       invitedEmail: invitation.invitedEmail,
-      inviteCode: invitation.inviteCode,
+      inviteCode: rawCode,
       status: invitation.status,
       expiresAt: invitation.expiresAt.toISOString(),
     };
   }
 
-  public async acceptInvitation(userId: string, input: AcceptInvitationInput): Promise<WorkspaceSummaryDTO> {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user) {
+  public async listInvitations(userId: string, workspaceId: string): Promise<WorkspaceInvitationDTO[]> {
+    const membership = await this.requireMembership(userId, workspaceId);
+    if (membership.role !== 'OWNER') {
+      throw new ForbiddenError('Solo el owner puede listar invitaciones', 'NOT_WORKSPACE_OWNER');
+    }
+
+    const invitations = await this.identityRepo.listInvitations(workspaceId);
+    return invitations.map((inv) => ({
+      id: inv.id,
+      workspaceId: inv.workspaceId,
+      invitedEmail: inv.invitedEmail,
+      inviteCode: '********',
+      status: inv.status,
+      expiresAt: inv.expiresAt.toISOString(),
+    }));
+  }
+
+  public async revokeInvitation(userId: string, workspaceId: string, invitationId: string): Promise<void> {
+    const membership = await this.requireMembership(userId, workspaceId);
+    if (membership.role !== 'OWNER') {
+      throw new ForbiddenError('Solo el owner puede revocar invitaciones', 'NOT_WORKSPACE_OWNER');
+    }
+
+    const ok = await this.identityRepo.revokeInvitation(workspaceId, invitationId);
+    if (!ok) {
+      throw new NotFoundError('Invitacion pendiente no encontrada', 'INVITATION_NOT_FOUND');
+    }
+  }
+
+  public async acceptInvitation(
+    userId: string,
+    rawInput: AcceptInvitationInput,
+  ): Promise<WorkspaceSummaryDTO> {
+    const input = validateInput(AcceptInvitationSchema, rawInput);
+    const user = await this.identityRepo.findUserById(userId);
+    if (!user || user.status !== 'ACTIVE') {
       throw new NotFoundError('Usuario no encontrado', 'USER_NOT_FOUND');
     }
+    if (!user.emailVerifiedAt) {
+      throw new ForbiddenError(
+        'Verifica tu email antes de aceptar una invitacion a un workspace compartido',
+        'EMAIL_NOT_VERIFIED',
+      );
+    }
 
-    const invitation = await this.prisma.workspaceInvitation.findUnique({
-      where: { inviteCode: input.code.trim().toUpperCase() },
-      include: { workspace: true },
+    const outcome = await this.identityRepo.acceptInvitationAtomic({
+      userId,
+      userEmail: user.email,
+      tokenHash: hashInviteCode(input.code),
+      now: new Date(),
     });
 
-    if (!invitation || invitation.status !== 'PENDING') {
+    if (outcome.status === 'NOT_FOUND') {
       throw new NotFoundError('Invitacion no encontrada o ya utilizada', 'INVITATION_INVALID');
     }
-
-    if (invitation.expiresAt <= new Date()) {
-      await this.prisma.workspaceInvitation.update({
-        where: { id: invitation.id },
-        data: { status: 'EXPIRED' },
-      });
+    if (outcome.status === 'EXPIRED') {
       throw new ValidationError('La invitacion expiro', 'INVITATION_EXPIRED');
     }
-
-    if (invitation.invitedEmail.toLowerCase() !== user.email.toLowerCase()) {
-      throw new UnauthorizedError('Esta invitacion corresponde a otro email', 'INVITATION_EMAIL_MISMATCH');
+    if (outcome.status === 'EMAIL_MISMATCH') {
+      throw new ForbiddenError('Esta invitacion corresponde a otro email', 'INVITATION_EMAIL_MISMATCH');
     }
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.workspaceMembership.upsert({
-        where: {
-          workspaceId_userId: { workspaceId: invitation.workspaceId, userId },
-        },
-        update: {},
-        create: {
-          workspaceId: invitation.workspaceId,
-          userId,
-          role: 'MEMBER',
-        },
-      });
-
-      await tx.workspaceInvitation.update({
-        where: { id: invitation.id },
-        data: { status: 'ACCEPTED' },
-      });
-    });
-
     return {
-      id: invitation.workspace.id,
-      name: invitation.workspace.name,
-      type: invitation.workspace.type,
-      baseCurrency: invitation.workspace.baseCurrency === 'USD' ? 'USD' : 'ARS',
+      id: outcome.workspace.id,
+      name: outcome.workspace.name,
+      type: outcome.workspace.type,
+      baseCurrency: outcome.workspace.baseCurrency === 'USD' ? 'USD' : 'ARS',
       role: 'MEMBER',
+      canonicalFxRateType: outcome.workspace.canonicalFxRateType,
     };
   }
 
   public async listSharedGoals(userId: string, workspaceId: string): Promise<SharedGoalDTO[]> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
-
-    const goals = await this.prisma.sharedGoal.findMany({
-      where: { workspaceId },
-      include: {
-        contributions: {
-          include: { user: true },
-          orderBy: { contributedAt: 'desc' },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
+    await this.requireMembership(userId, workspaceId);
+    const goals = await this.identityRepo.listSharedGoals(workspaceId);
     return goals.map((goal) => this.mapGoal(goal));
   }
 
   public async createSharedGoal(
     userId: string,
     workspaceId: string,
-    input: CreateSharedGoalInput,
+    rawInput: CreateSharedGoalInput,
   ): Promise<SharedGoalDTO> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
+    const input = validateInput(CreateSharedGoalSchema, rawInput);
+    await this.requireMembership(userId, workspaceId);
 
-    let parsedTargetDate: Date | null = null;
-    if (input.targetDate) {
-      parsedTargetDate = new Date(input.targetDate);
-      if (Number.isNaN(parsedTargetDate.getTime())) {
-        throw new ValidationError('Fecha objetivo invalida', 'INVALID_DATE');
-      }
-    }
-
-    const goal = await this.prisma.sharedGoal.create({
-      data: {
-        workspaceId,
-        title: input.title,
-        targetAmount: input.targetAmount,
-        currency: input.currency,
-        targetDate: parsedTargetDate,
-      },
-      include: {
-        contributions: {
-          include: { user: true },
-        },
-      },
+    const parsedTargetDate = input.targetDate ? parseArgentinaInputDate(input.targetDate) : null;
+    const goal = await this.identityRepo.createSharedGoal({
+      workspaceId,
+      title: input.title,
+      targetAmount: input.targetAmount,
+      currency: input.currency,
+      targetDate: parsedTargetDate,
     });
-
     return this.mapGoal(goal);
   }
 
@@ -242,60 +253,42 @@ export class WorkspaceAppService {
     userId: string,
     workspaceId: string,
     goalId: string,
-    input: AddGoalContributionInput,
+    rawInput: AddGoalContributionInput,
   ): Promise<SharedGoalDTO> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
+    const input = validateInput(AddGoalContributionSchema, rawInput);
+    await this.requireMembership(userId, workspaceId);
 
-    const goal = await this.prisma.sharedGoal.findFirst({
-      where: { id: goalId, workspaceId },
+    const goal = await this.identityRepo.addGoalContribution({
+      workspaceId,
+      goalId,
+      userId,
+      amount: input.amount,
+      note: input.note ?? null,
     });
     if (!goal) {
       throw new NotFoundError('Meta no encontrada en este workspace', 'GOAL_NOT_FOUND');
     }
-
-    await this.prisma.goalContribution.create({
-      data: {
-        sharedGoalId: goalId,
-        userId,
-        amount: input.amount,
-        note: input.note ?? null,
-      },
-    });
-
-    const updated = await this.prisma.sharedGoal.findUniqueOrThrow({
-      where: { id: goalId },
-      include: {
-        contributions: {
-          include: { user: true },
-          orderBy: { contributedAt: 'desc' },
-        },
-      },
-    });
-
-    return this.mapGoal(updated);
+    return this.mapGoal(goal);
   }
 
-  private mapGoal(goal: {
-    id: string;
-    workspaceId: string;
-    title: string;
-    targetAmount: { toFixed: (d?: number) => string };
-    currency: string;
-    targetDate: Date | null;
-    contributions: Array<{
-      id: string;
-      userId: string;
-      amount: { toFixed: (d?: number) => string };
-      note: string | null;
-      contributedAt: Date;
-      user: { displayName: string };
-    }>;
-  }): SharedGoalDTO {
-    const target = new Decimal(goal.targetAmount.toFixed(2));
-    const current = goal.contributions.reduce(
-      (acc, c) => acc.plus(c.amount.toFixed(2)),
-      new Decimal(0),
-    );
+  private async requireMembership(
+    userId: string,
+    workspaceId: string,
+  ): Promise<WorkspaceMembershipRecord> {
+    const membership = await this.identityRepo.findWorkspaceMembership(userId, workspaceId);
+    if (!membership) {
+      const exists = await this.identityRepo.workspaceExists(workspaceId);
+      if (!exists) {
+        throw new NotFoundError('Workspace no encontrado', 'WORKSPACE_NOT_FOUND');
+      }
+      throw new ForbiddenError('No tenes acceso a este workspace', 'WORKSPACE_ACCESS_DENIED');
+    }
+    return membership;
+  }
+
+  private mapGoal(goal: SharedGoalRecord): SharedGoalDTO {
+    const target = new Decimal(goal.targetAmount);
+    const current = goal.contributions.reduce((acc, c) => acc.plus(c.amount), new Decimal(0));
     const pct = target.gt(0)
       ? Decimal.min(100, current.dividedBy(target).times(100)).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
       : new Decimal(0);
@@ -312,8 +305,8 @@ export class WorkspaceAppService {
       contributions: goal.contributions.map((c) => ({
         id: c.id,
         userId: c.userId,
-        userName: c.user.displayName,
-        amount: c.amount.toFixed(2),
+        userName: c.userName,
+        amount: c.amount,
         note: c.note,
         contributedAt: c.contributedAt.toISOString(),
       })),

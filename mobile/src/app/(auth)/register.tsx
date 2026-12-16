@@ -11,6 +11,7 @@ export default function RegisterScreen() {
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [baseCurrency, setBaseCurrency] = useState<'ARS' | 'USD'>('ARS');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -22,7 +23,7 @@ export default function RegisterScreen() {
         displayName: displayName.trim(),
         email: email.trim(),
         password,
-        baseCurrency: 'ARS',
+        baseCurrency,
       });
       router.replace('/(auth)/onboarding');
     } catch (err) {
@@ -49,7 +50,7 @@ export default function RegisterScreen() {
               <TextInput
                 value={displayName}
                 onChangeText={setDisplayName}
-                placeholder="Alejo"
+                placeholder="Tu nombre"
                 className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900"
               />
             </View>
@@ -60,6 +61,8 @@ export default function RegisterScreen() {
                 value={email}
                 onChangeText={setEmail}
                 autoCapitalize="none"
+                autoCorrect={false}
+                textContentType="emailAddress"
                 keyboardType="email-address"
                 placeholder="tu@email.com"
                 className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900"
@@ -72,9 +75,30 @@ export default function RegisterScreen() {
                 value={password}
                 onChangeText={setPassword}
                 secureTextEntry
+                autoCorrect={false}
+                textContentType="newPassword"
                 placeholder="••••••••"
                 className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900"
               />
+            </View>
+
+            <View className="gap-1.5">
+              <Text className="text-xs font-semibold text-slate-700">Moneda base</Text>
+              <View className="flex-row gap-2">
+                {(['ARS', 'USD'] as const).map((curr) => (
+                  <Pressable
+                    key={curr}
+                    onPress={() => setBaseCurrency(curr)}
+                    className={`flex-1 items-center rounded-xl py-2.5 border ${
+                      baseCurrency === curr ? 'bg-slate-900 border-slate-900' : 'bg-white border-slate-300'
+                    }`}
+                  >
+                    <Text className={`text-xs font-semibold ${baseCurrency === curr ? 'text-white' : 'text-slate-700'}`}>
+                      {curr}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
             </View>
 
             {error ? (

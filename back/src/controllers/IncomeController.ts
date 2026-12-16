@@ -1,6 +1,7 @@
 import type { NextFunction, Response } from 'express';
 import {
   ConfigureSavingsPlanSchema,
+  ConfirmSavingsStageSchema,
   RecordIncomeSchema,
   UpsertIncomeSourceSchema,
 } from '@ahorroapp/shared';
@@ -44,6 +45,22 @@ export class IncomeController {
       const workspaceId = requireParam(req, 'workspaceId');
       const input = parseBody(ConfigureSavingsPlanSchema, req.body);
       const plan = await this.incomeService.configureSavingsPlan(userId, workspaceId, input);
+      res.status(200).json({ plan });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public confirmSavingsStage = async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const userId = requireUserId(req);
+      const workspaceId = requireParam(req, 'workspaceId');
+      const input = parseBody(ConfirmSavingsStageSchema, req.body);
+      const plan = await this.incomeService.confirmSavingsPlanStage(userId, workspaceId, input);
       res.status(200).json({ plan });
     } catch (error) {
       next(error);

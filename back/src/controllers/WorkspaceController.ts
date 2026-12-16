@@ -5,6 +5,7 @@ import {
   CreateInvitationSchema,
   CreateSharedGoalSchema,
   CreateSharedWorkspaceSchema,
+  UpdateWorkspaceSettingsSchema,
 } from '@ahorroapp/shared';
 import type { WorkspaceAppService } from '@ahorroapp/core';
 import {
@@ -50,6 +51,22 @@ export class WorkspaceController {
     }
   };
 
+  public updateWorkspaceSettings = async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const userId = requireUserId(req);
+      const workspaceId = requireParam(req, 'workspaceId');
+      const input = parseBody(UpdateWorkspaceSettingsSchema, req.body);
+      const workspace = await this.workspaceService.updateWorkspaceSettings(userId, workspaceId, input);
+      res.status(200).json({ workspace });
+    } catch (error) {
+      next(error);
+    }
+  };
+
   public createInvitation = async (
     req: AuthenticatedRequest,
     res: Response,
@@ -61,6 +78,37 @@ export class WorkspaceController {
       const input = parseBody(CreateInvitationSchema, req.body);
       const invitation = await this.workspaceService.createInvitation(userId, workspaceId, input);
       res.status(201).json({ invitation });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public listInvitations = async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const userId = requireUserId(req);
+      const workspaceId = requireParam(req, 'workspaceId');
+      const invitations = await this.workspaceService.listInvitations(userId, workspaceId);
+      res.status(200).json({ invitations });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public revokeInvitation = async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const userId = requireUserId(req);
+      const workspaceId = requireParam(req, 'workspaceId');
+      const invitationId = requireParam(req, 'invitationId');
+      await this.workspaceService.revokeInvitation(userId, workspaceId, invitationId);
+      res.status(204).send();
     } catch (error) {
       next(error);
     }

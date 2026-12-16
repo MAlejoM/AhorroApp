@@ -32,7 +32,7 @@ jobs:
       DIRECT_URL: postgresql://ahorro:ahorro@localhost:5437/ahorroapp_test
       LOGS_DATABASE_URL: postgresql://ahorro:ahorro@localhost:5437/ahorroapp_logs_test
       LOGS_DIRECT_URL: postgresql://ahorro:ahorro@localhost:5437/ahorroapp_logs_test
-      JWT_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      JWT_SECRET: a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90
       MASTER_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       CRON_SECRET: fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
 
@@ -58,7 +58,7 @@ jobs:
       - name: Run unit tests
         run: pnpm test:unit
 
-      - name: Create logs database and push schemas
+      - name: Create logs database and deploy schemas
         run: |
           PGPASSWORD=ahorro psql -h localhost -p 5437 -U ahorro -d ahorroapp_test -c "CREATE DATABASE ahorroapp_logs_test;"
           pnpm --filter @ahorroapp/core exec prisma db push --schema=prisma/schema.prisma
@@ -69,3 +69,10 @@ jobs:
 
       - name: Export Expo Web build
         run: pnpm export:web
+
+      - name: Security audit (dependencies)
+        run: pnpm audit --audit-level=high
+        continue-on-error: true
+
+      - name: Verify backend Docker build
+        run: docker build -f back/Dockerfile -t ahorroapp-back:ci .

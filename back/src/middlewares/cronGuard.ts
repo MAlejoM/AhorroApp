@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { UnauthorizedError } from '@ahorroapp/core';
 
-const MAX_DRIFT_SECONDS = 300;
+const MAX_PAST_DRIFT_SECONDS = 300;
+const MAX_FUTURE_SKEW_SECONDS = 30;
 
 export interface RequestWithRawBody extends Request {
   rawBody?: string;
@@ -19,7 +20,20 @@ export function computeCronSignature(
   return crypto.createHmac('sha256', secret).update(payload).digest('hex');
 }
 
-export function createCronGuard(cronSecret: string, nowSecondsFn: () => number = () => Math.floor(Date.now() / 1000)) {
+export function createCronGuard(
+  cronSecret: string,
+  nowSecondsFn: () => number = () => Math.floor(Date.now() / 1000),
+) {
+  const seenSignatures = new Map<string, number>();
+
+  const purgeExpired = (now: number): void => {
+    for (const [sig, expiresAt] of seenSignatures.entries()) {
+      if (expiresAt <= now) {
+        seenSignatures.delete(sig);
+      }
+    }
+  };
+
   return (req: RequestWithRawBody, _res: Response, next: NextFunction): void => {
     const timestampHeader = req.header('x-cron-timestamp');
     const signatureHeader = req.header('x-cron-signature');
@@ -35,14 +49,16 @@ export function createCronGuard(cronSecret: string, nowSecondsFn: () => number =
     }
 
     const requestTs = Number.parseInt(timestampHeader.trim(), 10);
-    const drift = Math.abs(nowSecondsFn() - requestTs);
-    if (drift > MAX_DRIFT_SECONDS) {
+    const now = nowSecondsFn();
+    const ageSeconds = now - requestTs;
+
+    if (ageSeconds > MAX_PAST_DRIFT_SECONDS || ageSeconds < -MAX_FUTURE_SKEW_SECONDS) {
       next(new UnauthorizedError('Ventana anti-replay de Cron expirada', 'CRON_REPLAY_EXPIRED'));
       return;
     }
 
-    const normalizedSignature = signatureHeader.trim();
-    if (!/^[0-9a-fA-F]{64}$/.test(normalizedSignature)) {
+    const normalizedSignature = signatureHeader.trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(normalizedSignature)) {
       next(new UnauthorizedError('Firma Cron invalida', 'CRON_SIGNATURE_INVALID'));
       return;
     }
@@ -67,6 +83,14 @@ export function createCronGuard(cronSecret: string, nowSecondsFn: () => number =
       next(new UnauthorizedError('Firma Cron invalida', 'CRON_SIGNATURE_INVALID'));
       return;
     }
+
+    purgeExpired(now);
+    const seenKey = `${timestampHeader.trim()}:${normalizedSignature}`;
+    if (seenSignatures.has(seenKey)) {
+      next(new UnauthorizedError('Firma Cron ya utilizada (replay)', 'CRON_REPLAY_DETECTED'));
+      return;
+    }
+    seenSignatures.set(seenKey, requestTs + MAX_PAST_DRIFT_SECONDS + MAX_FUTURE_SKEW_SECONDS);
 
     next();
   };

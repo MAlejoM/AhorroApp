@@ -1,6 +1,6 @@
 import { Entity } from '../../../shared-kernel/Entity';
 import { Money } from '../../../shared-kernel/Money';
-import { ValidationError } from '../../../shared-kernel/Errors';
+import { DomainError, ValidationError } from '../../../shared-kernel/Errors';
 import { AllocationRule } from './AllocationRule';
 
 export type SavingsStageType =
@@ -71,39 +71,84 @@ export class SavingsPlan extends Entity<SavingsPlanProps> {
   }
 
   /**
-   * Evalua transiciones de etapa segun reserva liquida actual y saldo dolarizado.
+   * Sugiere la siguiente etapa recomendada sin mutar el estado (lectura pura).
    */
-  public evaluateProgress(liquidReserve: Money, usdPortfolioBalance: Money): void {
+  public suggestNextStage(liquidReserve: Money, usdPortfolioBalance: Money): SavingsStageType | null {
     if (this.props.stage === 'ONBOARDING') {
-      return;
+      return null;
     }
 
     const target = this.getTargetEmergencyAmount();
     if (!target.isPositive()) {
-      return;
+      return null;
     }
 
     if (this.props.stage === 'BUILDING_EMERGENCY_FUND') {
-      if (liquidReserve.gte(target)) {
-        this.props.stage = 'DIVERSIFYING';
-        this.addDomainEvent({
-          eventName: 'EmergencyFundThresholdReached',
-          occurredAt: new Date(),
-          aggregateId: this.id,
-        });
-      }
-      return;
+      return liquidReserve.gte(target) ? 'DIVERSIFYING' : null;
     }
 
-    // Si un gasto extraordinario baja la reserva por debajo del 80% de la meta, vuelve a reconstruir colchon
     const safetyFloor = target.percentage(80);
     if (!liquidReserve.gte(safetyFloor)) {
-      this.props.stage = 'BUILDING_EMERGENCY_FUND';
-      return;
+      return 'BUILDING_EMERGENCY_FUND';
     }
 
     if (this.props.stage === 'DIVERSIFYING' && usdPortfolioBalance.isPositive()) {
-      this.props.stage = 'WEALTH_GROWTH';
+      return 'WEALTH_GROWTH';
     }
+
+    return null;
+  }
+
+  /**
+   * Confirma explicitamente una transicion de etapa solicitada por el usuario.
+   */
+  public confirmStageTransition(targetStage: SavingsStageType): void {
+    if (targetStage === 'ONBOARDING') {
+      throw new DomainError('No se puede volver a etapa ONBOARDING', 'INVALID_STAGE_TRANSITION');
+    }
+    if (this.props.stage === targetStage) {
+      throw new DomainError('El plan ya se encuentra en esa etapa', 'INVALID_STAGE_TRANSITION');
+    }
+    if (this.props.stage === 'ONBOARDING' && !this.props.fixedExpensesReference.isPositive()) {
+      throw new DomainError(
+        'Configura tus gastos fijos de referencia antes de avanzar de etapa',
+        'INVALID_STAGE_TRANSITION',
+      );
+    }
+
+    const allowed: Record<SavingsStageType, SavingsStageType[]> = {
+      ONBOARDING: ['BUILDING_EMERGENCY_FUND'],
+      BUILDING_EMERGENCY_FUND: ['DIVERSIFYING'],
+      DIVERSIFYING: ['BUILDING_EMERGENCY_FUND', 'WEALTH_GROWTH'],
+      WEALTH_GROWTH: ['BUILDING_EMERGENCY_FUND', 'DIVERSIFYING'],
+    };
+
+    if (!allowed[this.props.stage].includes(targetStage)) {
+      throw new DomainError(
+        `Transicion de etapa invalida: ${this.props.stage} -> ${targetStage}`,
+        'INVALID_STAGE_TRANSITION',
+      );
+    }
+
+    const prevStage = this.props.stage;
+    this.props.stage = targetStage;
+    if (prevStage === 'BUILDING_EMERGENCY_FUND' && targetStage === 'DIVERSIFYING') {
+      this.addDomainEvent({
+        eventName: 'EmergencyFundThresholdReached',
+        occurredAt: new Date(),
+        aggregateId: this.id,
+      });
+    }
+  }
+
+  /**
+   * Evalua transiciones de etapa segun reserva liquida actual y saldo dolarizado.
+   */
+  public evaluateProgress(liquidReserve: Money, usdPortfolioBalance: Money): void {
+    const next = this.suggestNextStage(liquidReserve, usdPortfolioBalance);
+    if (!next) {
+      return;
+    }
+    this.confirmStageTransition(next);
   }
 }

@@ -64,6 +64,9 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     },
     extra: {
       appEnv: env,
+      eas: {
+        projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID ?? '',
+      },
     },
   };
 };

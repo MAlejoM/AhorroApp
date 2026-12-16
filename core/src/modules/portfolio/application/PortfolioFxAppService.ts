@@ -1,30 +1,62 @@
 import Decimal from 'decimal.js';
 import {
   CURRENCY_SCALES,
+  CreateAccountSchema,
+  ReconcileAccountSchema,
+  RecordAccountMovementSchema,
+  TransferBetweenAccountsSchema,
+  UpdateAccountSchema,
+  type AccountMovementDTO,
   type CopilotSummaryDTO,
   type CreateAccountInput,
   type CurrencyCode,
   type FinancialAccountDTO,
   type FxRateDTO,
   type ReconcileAccountInput,
+  type RecordAccountMovementInput,
+  type TransferBetweenAccountsInput,
+  type UpdateAccountInput,
 } from '@ahorroapp/shared';
-import type { AppPrismaClient } from '../../../infrastructure/prisma/client';
+import { CoinGeckoCryptoPriceProvider } from '../../../infrastructure/fx/CoinGeckoCryptoPriceProvider';
 import type { IFxRateProvider } from '../../../infrastructure/fx/IFxRateProvider';
-import { NotFoundError } from '../../../shared-kernel/Errors';
+import { parseArgentinaInputDate } from '../../../shared-kernel/Dates';
+import { ForbiddenError, NotFoundError, ValidationError } from '../../../shared-kernel/Errors';
 import { Money } from '../../../shared-kernel/Money';
-import { assertWorkspaceAccess } from '../../identity/application/workspaceAccess';
+import { validateInput } from '../../../shared-kernel/validateInput';
 import { AllocationRule } from '../../allocation/domain/AllocationRule';
 import { SavingsPlan } from '../../allocation/domain/SavingsPlan';
 import { evaluateCoverageAlerts } from '../domain/CoverageAlertEvaluator';
+import type { ICryptoPriceProvider, SupportedCryptoSymbol } from '../domain/ICryptoPriceProvider';
+import type { CanonicalFxRateType } from '../../identity/domain/Workspace';
+import type {
+  AccountMovementRecord,
+  FinancialAccountRecord,
+  IPortfolioRepository,
+  PortfolioWorkspaceAccess,
+} from '../domain/IPortfolioRepository';
 import { calculateAccruedDailyYield } from '../domain/YieldCalculator';
 
-export class PortfolioFxAppService {
-  private readonly prisma: AppPrismaClient;
-  private readonly fxProvider: IFxRateProvider;
+interface ValuationContext {
+  canonicalFx: Decimal;
+  cryptoFx: Decimal;
+  cryptoPrices: Record<SupportedCryptoSymbol, string>;
+}
 
-  constructor(prisma: AppPrismaClient, fxProvider: IFxRateProvider) {
-    this.prisma = prisma;
+const DEFAULT_FALLBACK_FX = '1600.000000';
+
+export class PortfolioFxAppService {
+  private readonly portfolioRepo: IPortfolioRepository;
+  private readonly fxProvider: IFxRateProvider;
+  private readonly cryptoPriceProvider: ICryptoPriceProvider;
+
+  constructor(
+    portfolioRepo: IPortfolioRepository,
+    fxProvider: IFxRateProvider,
+    cryptoPriceProvider: ICryptoPriceProvider = new CoinGeckoCryptoPriceProvider(),
+  ) {
+    this.portfolioRepo = portfolioRepo;
     this.fxProvider = fxProvider;
+    this.cryptoPriceProvider = cryptoPriceProvider;
   }
 
   public async getFxRates(forceRefresh = false): Promise<FxRateDTO[]> {
@@ -32,149 +64,283 @@ export class PortfolioFxAppService {
   }
 
   public async listAccounts(userId: string, workspaceId: string): Promise<FinancialAccountDTO[]> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
+    const membership = await this.requireAccess(userId, workspaceId);
+    const canonicalType = membership.workspace.canonicalFxRateType;
 
-    const [accounts, mepRate, oficialRate] = await Promise.all([
-      this.prisma.financialAccount.findMany({
-        where: {
-          workspaceId,
-          OR: [{ visibility: 'WORKSPACE_SHARED' }, { ownerUserId: userId }],
-        },
-        include: { yieldProfile: true },
-        orderBy: { createdAt: 'desc' },
+    const [accounts, rates, cryptoPrices] = await Promise.all([
+      this.portfolioRepo.listAccounts(workspaceId, {
+        onlyWorkspaceShared: false,
+        ownerUserId: userId,
       }),
-      this.fxProvider.getReferenceRate('MEP'),
-      this.fxProvider.getReferenceRate('OFICIAL'),
+      this.fxProvider.getLatestRates(),
+      this.cryptoPriceProvider.getUsdPrices(['BTC', 'ETH']),
     ]);
 
-    const fxValuation = new Decimal(mepRate || oficialRate || '1600');
+    const ctx = this.buildValuationContext(rates, canonicalType, cryptoPrices);
     const now = new Date();
-
-    return accounts.map((acc) => this.mapAccount(acc, fxValuation, now));
+    return accounts.map((acc) => this.mapAccount(acc, ctx, now));
   }
 
   public async createAccount(
     userId: string,
     workspaceId: string,
-    input: CreateAccountInput,
+    rawInput: CreateAccountInput,
   ): Promise<FinancialAccountDTO> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
+    const input = validateInput(CreateAccountSchema, rawInput);
+    const membership = await this.requireAccess(userId, workspaceId);
+    const canonicalType = membership.workspace.canonicalFxRateType;
 
     const hasYield = Boolean(input.annualNominalRatePct && new Decimal(input.annualNominalRatePct).gt(0));
     const integrationLevel = hasYield ? 'AUTO_YIELD' : 'SMART_IMPORT_MANUAL';
     const now = new Date();
 
-    const created = await this.prisma.financialAccount.create({
-      data: {
-        workspaceId,
-        ownerUserId: userId,
-        name: input.name,
-        institution: input.institution,
-        integrationLevel,
-        visibility: input.visibility ?? 'PRIVATE_TO_OWNER',
-        currency: input.currency,
-        cachedBalance: input.initialBalance,
-        isLiquidEmergency: input.isLiquidEmergency ?? false,
-        lastReconciledAt: now,
-        ...(hasYield
-          ? {
-              yieldProfile: {
-                create: {
-                  annualNominalRate: input.annualNominalRatePct ?? '0',
-                  anchorBalance: input.initialBalance,
-                  anchorDate: now,
-                },
-              },
-            }
-          : {}),
-      },
-      include: { yieldProfile: true },
+    const created = await this.portfolioRepo.createAccount({
+      workspaceId,
+      ownerUserId: userId,
+      name: input.name,
+      institution: input.institution,
+      integrationLevel,
+      visibility: input.visibility ?? 'PRIVATE_TO_OWNER',
+      currency: input.currency,
+      initialBalance: input.initialBalance,
+      isLiquidEmergency: input.isLiquidEmergency ?? false,
+      annualNominalRatePct: input.annualNominalRatePct,
+      now,
     });
 
-    const fxRate = new Decimal(await this.fxProvider.getReferenceRate('MEP'));
-    return this.mapAccount(created, fxRate, now);
+    const [rates, cryptoPrices] = await Promise.all([
+      this.fxProvider.getLatestRates(),
+      this.cryptoPriceProvider.getUsdPrices(['BTC', 'ETH']),
+    ]);
+    return this.mapAccount(created, this.buildValuationContext(rates, canonicalType, cryptoPrices), now);
+  }
+
+  public async updateAccount(
+    userId: string,
+    workspaceId: string,
+    accountId: string,
+    rawInput: UpdateAccountInput,
+  ): Promise<FinancialAccountDTO> {
+    const input = validateInput(UpdateAccountSchema, rawInput);
+    const membership = await this.requireAccess(userId, workspaceId);
+    const canonicalType = membership.workspace.canonicalFxRateType;
+
+    const account = await this.requireAccessibleAccount(userId, workspaceId, accountId);
+    const now = new Date();
+
+    const updated = await this.portfolioRepo.updateAccount({
+      account,
+      name: input.name,
+      institution: input.institution,
+      isLiquidEmergency: input.isLiquidEmergency,
+      visibility: input.visibility,
+      annualNominalRatePct: input.annualNominalRatePct,
+      now,
+    });
+
+    const [rates, cryptoPrices] = await Promise.all([
+      this.fxProvider.getLatestRates(),
+      this.cryptoPriceProvider.getUsdPrices(['BTC', 'ETH']),
+    ]);
+    return this.mapAccount(updated, this.buildValuationContext(rates, canonicalType, cryptoPrices), now);
+  }
+
+  public async archiveAccount(userId: string, workspaceId: string, accountId: string): Promise<void> {
+    await this.requireAccess(userId, workspaceId);
+    const account = await this.requireAccessibleAccount(userId, workspaceId, accountId);
+    await this.portfolioRepo.archiveAccount(account.id);
   }
 
   public async reconcileAccountBalance(
     userId: string,
     workspaceId: string,
     accountId: string,
-    input: ReconcileAccountInput,
+    rawInput: ReconcileAccountInput,
   ): Promise<FinancialAccountDTO> {
-    await assertWorkspaceAccess(this.prisma, userId, workspaceId);
+    const input = validateInput(ReconcileAccountSchema, rawInput);
+    const membership = await this.requireAccess(userId, workspaceId);
+    const canonicalType = membership.workspace.canonicalFxRateType;
+    const account = await this.requireAccessibleAccount(userId, workspaceId, accountId);
+    const now = new Date();
 
-    const account = await this.prisma.financialAccount.findFirst({
-      where: {
-        id: accountId,
-        workspaceId,
-        OR: [{ visibility: 'WORKSPACE_SHARED' }, { ownerUserId: userId }],
-      },
-      include: { yieldProfile: true },
+    const updated = await this.portfolioRepo.reconcileAccount({
+      workspaceId,
+      account,
+      actualBalance: input.actualBalance,
+      annualNominalRatePct: input.annualNominalRatePct,
+      note: input.note?.trim() || 'Conciliacion de saldo',
+      now,
     });
 
-    if (!account) {
-      throw new NotFoundError('Cuenta no encontrada', 'ACCOUNT_NOT_FOUND');
+    const [rates, cryptoPrices] = await Promise.all([
+      this.fxProvider.getLatestRates(),
+      this.cryptoPriceProvider.getUsdPrices(['BTC', 'ETH']),
+    ]);
+    return this.mapAccount(updated, this.buildValuationContext(rates, canonicalType, cryptoPrices), now);
+  }
+
+  public async listAccountMovements(
+    userId: string,
+    workspaceId: string,
+    accountId: string,
+  ): Promise<AccountMovementDTO[]> {
+    await this.requireAccess(userId, workspaceId);
+    await this.requireAccessibleAccount(userId, workspaceId, accountId);
+
+    const rows = await this.portfolioRepo.listAccountMovements(workspaceId, accountId);
+    return rows.map((m) => this.mapMovement(m));
+  }
+
+  public async recordAccountMovement(
+    userId: string,
+    workspaceId: string,
+    accountId: string,
+    rawInput: RecordAccountMovementInput,
+  ): Promise<FinancialAccountDTO> {
+    const input = validateInput(RecordAccountMovementSchema, rawInput);
+    const membership = await this.requireAccess(userId, workspaceId);
+    const canonicalType = membership.workspace.canonicalFxRateType;
+    const account = await this.requireAccessibleAccount(userId, workspaceId, accountId);
+
+    const occurredAt = input.occurredAt ? parseArgentinaInputDate(input.occurredAt) : new Date();
+    const scale = CURRENCY_SCALES[account.currency as CurrencyCode] ?? 2;
+    const prevDec = new Decimal(account.cachedBalance);
+
+    let deltaDec: Decimal;
+    let nextDec: Decimal;
+
+    if (input.newBalance !== undefined) {
+      nextDec = new Decimal(input.newBalance);
+      deltaDec = nextDec.minus(prevDec);
+    } else if (input.amount !== undefined) {
+      deltaDec = new Decimal(input.amount);
+      nextDec = prevDec.plus(deltaDec);
+    } else {
+      throw new ValidationError('Debes indicar amount o newBalance', 'MOVEMENT_AMOUNT_REQUIRED');
     }
 
-    const now = new Date();
-    const updated = await this.prisma.$transaction(async (tx) => {
-      if (account.yieldProfile) {
-        await tx.yieldProfile.update({
-          where: { id: account.yieldProfile.id },
-          data: {
-            anchorBalance: input.actualBalance,
-            anchorDate: now,
-            ...(input.annualNominalRatePct ? { annualNominalRate: input.annualNominalRatePct } : {}),
-          },
-        });
-      } else if (input.annualNominalRatePct && new Decimal(input.annualNominalRatePct).gt(0)) {
-        await tx.yieldProfile.create({
-          data: {
-            financialAccountId: account.id,
-            annualNominalRate: input.annualNominalRatePct,
-            anchorBalance: input.actualBalance,
-            anchorDate: now,
-          },
-        });
-      }
+    if (nextDec.isNegative()) {
+      throw new ValidationError('El saldo de la cuenta no puede quedar negativo', 'INSUFFICIENT_BALANCE');
+    }
 
-      return tx.financialAccount.update({
-        where: { id: account.id },
-        data: {
-          cachedBalance: input.actualBalance,
-          lastReconciledAt: now,
-          ...(input.annualNominalRatePct && new Decimal(input.annualNominalRatePct).gt(0)
-            ? { integrationLevel: 'AUTO_YIELD' }
-            : {}),
-        },
-        include: { yieldProfile: true },
-      });
+    const nextStr = nextDec.toDecimalPlaces(scale, Decimal.ROUND_HALF_UP).toFixed(scale);
+    const now = new Date();
+
+    const updated = await this.portfolioRepo.recordAccountMovement({
+      workspaceId,
+      account,
+      kind: input.kind,
+      delta: deltaDec.toString(),
+      nextBalance: nextStr,
+      note: input.note?.trim() || null,
+      occurredAt,
+      now,
     });
 
-    const fxRate = new Decimal(await this.fxProvider.getReferenceRate('MEP'));
-    return this.mapAccount(updated, fxRate, now);
+    const [rates, cryptoPrices] = await Promise.all([
+      this.fxProvider.getLatestRates(),
+      this.cryptoPriceProvider.getUsdPrices(['BTC', 'ETH']),
+    ]);
+    return this.mapAccount(updated, this.buildValuationContext(rates, canonicalType, cryptoPrices), now);
+  }
+
+  public async transferBetweenAccounts(
+    userId: string,
+    workspaceId: string,
+    rawInput: TransferBetweenAccountsInput,
+  ): Promise<{ fromAccount: FinancialAccountDTO; toAccount: FinancialAccountDTO }> {
+    const input = validateInput(TransferBetweenAccountsSchema, rawInput);
+    if (input.fromAccountId === input.toAccountId) {
+      throw new ValidationError('La cuenta origen y destino deben ser distintas', 'SAME_ACCOUNT_TRANSFER');
+    }
+
+    const membership = await this.requireAccess(userId, workspaceId);
+    const canonicalType = membership.workspace.canonicalFxRateType;
+
+    const [fromAccount, toAccount] = await Promise.all([
+      this.requireAccessibleAccount(userId, workspaceId, input.fromAccountId),
+      this.requireAccessibleAccount(userId, workspaceId, input.toAccountId),
+    ]);
+
+    const debitDec = new Decimal(input.amount);
+    if (debitDec.lte(0)) {
+      throw new ValidationError('El monto de transferencia debe ser mayor a cero', 'INVALID_TRANSFER_AMOUNT');
+    }
+
+    const sameCurrency = fromAccount.currency === toAccount.currency;
+    if (!sameCurrency && !input.targetAmount) {
+      throw new ValidationError(
+        'Debes indicar targetAmount para transferir entre monedas distintas',
+        'TARGET_AMOUNT_REQUIRED',
+      );
+    }
+
+    const creditDec = new Decimal(input.targetAmount ?? input.amount);
+    const fromPrev = new Decimal(fromAccount.cachedBalance);
+    const toPrev = new Decimal(toAccount.cachedBalance);
+    const fromNext = fromPrev.minus(debitDec);
+
+    if (fromNext.isNegative()) {
+      throw new ValidationError('Saldo insuficiente en la cuenta origen', 'INSUFFICIENT_BALANCE');
+    }
+
+    const fromScale = CURRENCY_SCALES[fromAccount.currency as CurrencyCode] ?? 2;
+    const toScale = CURRENCY_SCALES[toAccount.currency as CurrencyCode] ?? 2;
+    const fromNextStr = fromNext.toDecimalPlaces(fromScale, Decimal.ROUND_HALF_UP).toFixed(fromScale);
+    const toNextStr = toPrev.plus(creditDec).toDecimalPlaces(toScale, Decimal.ROUND_HALF_UP).toFixed(toScale);
+    const occurredAt = input.occurredAt ? parseArgentinaInputDate(input.occurredAt) : new Date();
+    const now = new Date();
+
+    const { fromAccount: updatedFrom, toAccount: updatedTo } =
+      await this.portfolioRepo.transferBetweenAccounts({
+        workspaceId,
+        fromAccount,
+        toAccount,
+        debitAmount: debitDec.toString(),
+        creditAmount: creditDec.toString(),
+        fromNextBalance: fromNextStr,
+        toNextBalance: toNextStr,
+        fromNote: input.note?.trim() || `Transferencia a ${toAccount.name}`,
+        toNote: input.note?.trim() || `Transferencia desde ${fromAccount.name}`,
+        occurredAt,
+        now,
+      });
+
+    const [rates, cryptoPrices] = await Promise.all([
+      this.fxProvider.getLatestRates(),
+      this.cryptoPriceProvider.getUsdPrices(['BTC', 'ETH']),
+    ]);
+    const ctx = this.buildValuationContext(rates, canonicalType, cryptoPrices);
+
+    return {
+      fromAccount: this.mapAccount(updatedFrom, ctx, now),
+      toAccount: this.mapAccount(updatedTo, ctx, now),
+    };
   }
 
   public async getCopilotSummary(userId: string, workspaceId: string): Promise<CopilotSummaryDTO> {
-    const membership = await assertWorkspaceAccess(this.prisma, userId, workspaceId);
+    const membership = await this.requireAccess(userId, workspaceId);
+    const canonicalType = membership.workspace.canonicalFxRateType;
+    const isShared = membership.workspace.type === 'SHARED';
 
-    const [accounts, planRow, incomeEvents, rates] = await Promise.all([
-      this.listAccounts(userId, workspaceId),
-      this.prisma.savingsPlan.findUnique({
-        where: { workspaceId },
-        include: {
-          rules: { where: { isActive: true }, orderBy: { createdAt: 'desc' }, take: 1 },
-        },
+    const [rawAccounts, planRow, incomeEvents, rates, cryptoPrices] = await Promise.all([
+      this.portfolioRepo.listAccounts(workspaceId, {
+        onlyWorkspaceShared: isShared,
+        ownerUserId: userId,
       }),
-      this.prisma.incomeEvent.findMany({
-        where: { workspaceId, status: 'ALLOCATED' },
-        select: { companyReinvestmentUsd: true, companyReinvestmentArs: true },
-      }),
+      this.portfolioRepo.getSavingsPlanForCopilot(workspaceId),
+      this.portfolioRepo.getAllocatedCompanyReinvestments(workspaceId),
       this.fxProvider.getLatestRates(),
+      this.cryptoPriceProvider.getUsdPrices(['BTC', 'ETH']),
     ]);
 
-    const oficial = rates.find((r) => r.rateType === 'OFICIAL')?.sellRate ?? '1600.00';
+    const ctx = this.buildValuationContext(rates, canonicalType, cryptoPrices);
+    const now = new Date();
+    const accounts = rawAccounts.map((acc) => this.mapAccount(acc, ctx, now));
+
+    const oficial = rates.find((r) => r.rateType === 'OFICIAL')?.sellRate ?? DEFAULT_FALLBACK_FX;
     const mep = rates.find((r) => r.rateType === 'MEP')?.sellRate ?? oficial;
+    const cryptoFxStr = rates.find((r) => r.rateType === 'CRYPTO')?.sellRate ?? mep;
 
     let totalArs = new Decimal(0);
     let totalUsd = new Decimal(0);
@@ -188,8 +354,8 @@ export class PortfolioFxAppService {
       if (acc.isLiquidEmergency) {
         liquidArs = liquidArs.plus(acc.estimatedArs);
       }
-      if (acc.currency === 'USD' || acc.currency === 'USDT') {
-        usdPortfolio = usdPortfolio.plus(acc.estimatedBalance);
+      if (acc.currency === 'USD' || acc.currency === 'USDT' || acc.currency === 'BTC' || acc.currency === 'ETH') {
+        usdPortfolio = usdPortfolio.plus(acc.estimatedUsd);
       }
       if (acc.annualNominalRatePct) {
         const tna = new Decimal(acc.annualNominalRatePct);
@@ -199,47 +365,37 @@ export class PortfolioFxAppService {
       }
     }
 
-    let stage: CopilotSummaryDTO['stage'] = planRow?.stage ?? 'ONBOARDING';
+    const stage: CopilotSummaryDTO['stage'] = planRow?.stage ?? 'ONBOARDING';
     let targetEmergencyArs = new Decimal(0);
+    let suggestedNextStage: CopilotSummaryDTO['suggestedNextStage'] = null;
 
-    if (planRow && planRow.rules[0]) {
-      const rule = AllocationRule.create({
-        fixedPct: planRow.rules[0].fixedPct.toFixed(2),
-        freeSpendingPct: planRow.rules[0].freeSpendingPct.toFixed(2),
-        savingsPct: planRow.rules[0].savingsPct.toFixed(2),
-      });
+    if (planRow && planRow.rule) {
+      const rule = AllocationRule.create(planRow.rule);
       const planCurrency = planRow.currency === 'USD' ? 'USD' : 'ARS';
       const domainPlan = SavingsPlan.reconstitute(planRow.id, {
         workspaceId,
         stage: planRow.stage,
         targetEmergencyMonths: planRow.targetEmergencyMonths,
-        fixedExpensesReference: Money.from(planRow.fixedExpensesReference.toFixed(2), planCurrency),
+        fixedExpensesReference: Money.from(planRow.fixedExpensesReference, planCurrency),
         rule,
       });
 
+      const canonicalFxStr = ctx.canonicalFx.toFixed(6);
       const targetMoney = domainPlan.getTargetEmergencyAmount();
       targetEmergencyArs =
         planCurrency === 'USD'
-          ? targetMoney.convert(oficial, 'ARS', 'MULTIPLY').toDecimal()
+          ? targetMoney.convert(canonicalFxStr, 'ARS', 'MULTIPLY').toDecimal()
           : targetMoney.toDecimal();
 
       const liquidInPlanCurrency =
         planCurrency === 'USD'
-          ? Money.from(liquidArs.toFixed(2), 'ARS').convert(oficial, 'USD', 'DIVIDE')
+          ? Money.from(liquidArs.toFixed(2), 'ARS').convert(canonicalFxStr, 'USD', 'DIVIDE')
           : Money.from(liquidArs.toFixed(2), 'ARS');
 
-      domainPlan.evaluateProgress(
+      suggestedNextStage = domainPlan.suggestNextStage(
         liquidInPlanCurrency,
         Money.from(usdPortfolio.toFixed(2), 'USD'),
       );
-
-      if (domainPlan.stage !== planRow.stage) {
-        stage = domainPlan.stage;
-        await this.prisma.savingsPlan.update({
-          where: { id: planRow.id },
-          data: { stage },
-        });
-      }
     }
 
     const emergencyPct = targetEmergencyArs.gt(0)
@@ -251,25 +407,29 @@ export class PortfolioFxAppService {
     let reinvestmentArs = new Decimal(0);
     for (const ev of incomeEvents) {
       if (ev.companyReinvestmentUsd) {
-        reinvestmentUsd = reinvestmentUsd.plus(ev.companyReinvestmentUsd.toFixed(2));
+        reinvestmentUsd = reinvestmentUsd.plus(ev.companyReinvestmentUsd);
       }
       if (ev.companyReinvestmentArs) {
-        reinvestmentArs = reinvestmentArs.plus(ev.companyReinvestmentArs.toFixed(2));
+        reinvestmentArs = reinvestmentArs.plus(ev.companyReinvestmentArs);
       }
     }
+
+    const fxMonthlyChangePct = await this.computeFx30DayChangePct(canonicalType, ctx.canonicalFx, now);
 
     const alerts = evaluateCoverageAlerts({
       stage,
       liquidEmergencyArs: liquidArs.toFixed(2),
       targetEmergencyArs: targetEmergencyArs.toFixed(2),
       highestFciTnaPct: highestTna ? highestTna.toFixed(2) : null,
-      fxMonthlyChangePct: null,
+      fxMonthlyChangePct,
     });
 
     return {
       workspaceId,
       workspaceType: membership.workspace.type,
       stage,
+      suggestedNextStage,
+      canonicalFxRateType: canonicalType,
       totalPortfolioArs: totalArs.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2),
       totalPortfolioUsd: totalUsd.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2),
       liquidEmergencyArs: liquidArs.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2),
@@ -279,44 +439,112 @@ export class PortfolioFxAppService {
       companyReinvestmentTotalArs: reinvestmentArs.toFixed(2),
       referenceFxOficial: new Decimal(oficial).toFixed(2),
       referenceFxMep: new Decimal(mep).toFixed(2),
+      referenceFxCrypto: new Decimal(cryptoFxStr).toFixed(2),
       alerts,
     };
   }
 
-  private mapAccount(
-    acc: {
-      id: string;
-      workspaceId: string;
-      name: string;
-      institution: FinancialAccountDTO['institution'];
-      integrationLevel: FinancialAccountDTO['integrationLevel'];
-      visibility: FinancialAccountDTO['visibility'];
-      currency: string;
-      cachedBalance: { toFixed: (d?: number) => string };
-      isLiquidEmergency: boolean;
-      lastReconciledAt: Date;
-      yieldProfile: {
-        annualNominalRate: { toFixed: (d?: number) => string };
-        anchorBalance: { toFixed: (d?: number) => string };
-        anchorDate: Date;
-      } | null;
-    },
-    fxArsPerUsd: Decimal,
+  private async requireAccess(userId: string, workspaceId: string): Promise<PortfolioWorkspaceAccess> {
+    const membership = await this.portfolioRepo.getWorkspaceAccess(userId, workspaceId);
+    if (!membership) {
+      const exists = await this.portfolioRepo.workspaceExists(workspaceId);
+      if (!exists) {
+        throw new NotFoundError('Workspace no encontrado', 'WORKSPACE_NOT_FOUND');
+      }
+      throw new ForbiddenError('No tenes acceso a este workspace', 'WORKSPACE_ACCESS_DENIED');
+    }
+    return membership;
+  }
+
+  private async requireAccessibleAccount(
+    userId: string,
+    workspaceId: string,
+    accountId: string,
+  ): Promise<FinancialAccountRecord> {
+    const account = await this.portfolioRepo.findAccessibleAccount(userId, workspaceId, accountId);
+    if (!account) {
+      throw new NotFoundError('Cuenta no encontrada', 'ACCOUNT_NOT_FOUND');
+    }
+    return account;
+  }
+
+  private async computeFx30DayChangePct(
+    rateType: CanonicalFxRateType,
+    currentRate: Decimal,
     now: Date,
-  ): FinancialAccountDTO {
+  ): Promise<string | null> {
+    if (!currentRate.gt(0)) {
+      return null;
+    }
+
+    const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    const pastRateStr = await this.portfolioRepo.findFxRateAtOrBefore(rateType, thirtyDaysAgo);
+    if (!pastRateStr) {
+      return null;
+    }
+
+    const pastDec = new Decimal(pastRateStr);
+    if (!pastDec.gt(0)) {
+      return null;
+    }
+
+    return currentRate
+      .minus(pastDec)
+      .dividedBy(pastDec)
+      .times(100)
+      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+      .toFixed(2);
+  }
+
+  private buildValuationContext(
+    rates: FxRateDTO[],
+    canonicalType: CanonicalFxRateType,
+    cryptoPrices: Record<SupportedCryptoSymbol, string>,
+  ): ValuationContext {
+    const fallback =
+      rates.find((r) => r.rateType === 'MEP')?.sellRate ??
+      rates.find((r) => r.rateType === 'OFICIAL')?.sellRate ??
+      rates[0]?.sellRate ??
+      DEFAULT_FALLBACK_FX;
+
+    const canonicalStr = rates.find((r) => r.rateType === canonicalType)?.sellRate ?? fallback;
+    const cryptoStr = rates.find((r) => r.rateType === 'CRYPTO')?.sellRate ?? canonicalStr;
+
+    return {
+      canonicalFx: new Decimal(canonicalStr),
+      cryptoFx: new Decimal(cryptoStr),
+      cryptoPrices,
+    };
+  }
+
+  private mapMovement(row: AccountMovementRecord): AccountMovementDTO {
+    return {
+      id: row.id,
+      accountId: row.accountId,
+      counterpartyAccountId: row.counterpartyAccountId,
+      kind: row.kind,
+      amount: row.amount,
+      balanceAfter: row.balanceAfter,
+      note: row.note,
+      occurredAt: row.occurredAt.toISOString(),
+    };
+  }
+
+  private mapAccount(acc: FinancialAccountRecord, ctx: ValuationContext, now: Date): FinancialAccountDTO {
     const currency = (acc.currency as CurrencyCode) || 'ARS';
     const scale = CURRENCY_SCALES[currency] ?? 2;
-    let estimated = new Decimal(acc.cachedBalance.toFixed(scale));
+    let estimated = new Decimal(acc.cachedBalance).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP);
     let accrued = new Decimal(0);
     let tnaPct: string | null = null;
-    let anchor = acc.cachedBalance.toFixed(scale);
+    let anchor = estimated.toFixed(scale);
 
-    if (acc.yieldProfile && (currency === 'ARS' || currency === 'USD')) {
-      tnaPct = acc.yieldProfile.annualNominalRate.toFixed(2);
-      anchor = acc.yieldProfile.anchorBalance.toFixed(scale);
+    if (acc.yieldProfile && (currency === 'ARS' || currency === 'USD' || currency === 'USDT')) {
+      const fullRateStr = acc.yieldProfile.annualNominalRate;
+      tnaPct = new Decimal(fullRateStr).toFixed(2);
+      anchor = new Decimal(acc.yieldProfile.anchorBalance).toDecimalPlaces(scale, Decimal.ROUND_HALF_UP).toFixed(scale);
       const proj = calculateAccruedDailyYield(
         Money.from(anchor, currency),
-        tnaPct,
+        fullRateStr,
         acc.yieldProfile.anchorDate,
         now,
       );
@@ -324,19 +552,23 @@ export class PortfolioFxAppService {
       accrued = proj.accruedInterest.toDecimal();
     }
 
-    const estimatedArs =
-      currency === 'ARS'
-        ? estimated
-        : currency === 'USD' || currency === 'USDT'
-          ? estimated.times(fxArsPerUsd)
-          : new Decimal(0);
+    let estimatedArs = new Decimal(0);
+    let estimatedUsd = new Decimal(0);
 
-    const estimatedUsd =
-      currency === 'USD' || currency === 'USDT'
-        ? estimated
-        : currency === 'ARS' && fxArsPerUsd.gt(0)
-          ? estimated.dividedBy(fxArsPerUsd)
-          : new Decimal(0);
+    if (currency === 'ARS') {
+      estimatedArs = estimated;
+      estimatedUsd = ctx.canonicalFx.gt(0) ? estimated.dividedBy(ctx.canonicalFx) : new Decimal(0);
+    } else if (currency === 'USD') {
+      estimatedUsd = estimated;
+      estimatedArs = estimated.times(ctx.canonicalFx);
+    } else if (currency === 'USDT') {
+      estimatedUsd = estimated;
+      estimatedArs = estimated.times(ctx.cryptoFx);
+    } else if (currency === 'BTC' || currency === 'ETH') {
+      const unitUsd = new Decimal(ctx.cryptoPrices[currency] ?? '0');
+      estimatedUsd = estimated.times(unitUsd);
+      estimatedArs = estimatedUsd.times(ctx.cryptoFx);
+    }
 
     return {
       id: acc.id,

@@ -1,5 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { Platform } from 'react-native';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import type {
   AuthResponseDTO,
@@ -8,7 +8,7 @@ import type {
   UserProfileDTO,
   WorkspaceSummaryDTO,
 } from '@ahorroapp/shared';
-import { apiRequest } from '../lib/apiClient';
+import { ApiClientError, apiRequest, setSessionExpiredHandler } from '../lib/apiClient';
 import { tokenStore } from '../storage/tokenStore';
 
 interface AuthContextValue {
@@ -34,18 +34,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
   const [loadingSession, setLoadingSession] = useState(true);
   const [biometricLocked, setBiometricLocked] = useState(false);
+  const appStateRef = useRef<AppStateStatus>(AppState.currentState);
 
-  const applySession = useCallback(async (auth: AuthResponseDTO) => {
+  const clearLocalState = useCallback(() => {
+    setUser(null);
+    setWorkspaces([]);
+    setActiveWorkspaceId(null);
+    setBiometricLocked(false);
+  }, []);
+
+  useEffect(() => {
+    setSessionExpiredHandler(() => {
+      clearLocalState();
+    });
+    return () => setSessionExpiredHandler(null);
+  }, [clearLocalState]);
+
+  const applySession = useCallback(async (auth: AuthResponseDTO, lockBiometrics = false) => {
     await Promise.all([
       tokenStore.setAccessToken(auth.accessToken),
       tokenStore.setRefreshToken(auth.refreshToken),
     ]);
+    setBiometricLocked(lockBiometrics);
     setUser(auth.user);
     setWorkspaces(auth.workspaces);
     setActiveWorkspaceId((prev) =>
       prev && auth.workspaces.some((w) => w.id === prev) ? prev : (auth.workspaces[0]?.id ?? null),
     );
-    setBiometricLocked(false);
   }, []);
 
   const refreshProfile = useCallback(async () => {
@@ -66,21 +81,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     (async () => {
       try {
-        const refreshToken = await tokenStore.getRefreshToken();
-        if (!refreshToken) return;
+        const isWeb = Platform.OS === 'web';
+        const refreshToken = isWeb ? null : await tokenStore.getRefreshToken();
+        if (!isWeb && !refreshToken) return;
+
         const auth = await apiRequest<AuthResponseDTO>('/api/auth/refresh', {
           method: 'POST',
-          body: { refreshToken },
+          body: isWeb ? {} : { refreshToken },
           skipAuthRefresh: true,
         });
         if (!cancelled) {
-          await applySession(auth);
-          if (Platform.OS !== 'web' && auth.user.biometricsEnabled) {
-            setBiometricLocked(true);
-          }
+          const shouldLock = !isWeb && auth.user.biometricsEnabled;
+          await applySession(auth, shouldLock);
         }
-      } catch {
-        await tokenStore.clear();
+      } catch (err) {
+        if (err instanceof ApiClientError && (err.status === 401 || err.status === 403)) {
+          await tokenStore.clear();
+        }
       } finally {
         if (!cancelled) {
           setLoadingSession(false);
@@ -93,6 +110,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [applySession]);
 
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      const prev = appStateRef.current;
+      appStateRef.current = nextState;
+      if ((prev === 'background' || prev === 'inactive') && nextState === 'active') {
+        if (user?.biometricsEnabled) {
+          setBiometricLocked(true);
+        }
+      }
+    });
+    return () => sub.remove();
+  }, [user?.biometricsEnabled]);
+
   const login = useCallback(
     async (input: LoginInput) => {
       const auth = await apiRequest<AuthResponseDTO>('/api/auth/login', {
@@ -100,7 +131,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         body: { ...input, deviceLabel: Platform.OS },
         skipAuthRefresh: true,
       });
-      await applySession(auth);
+      await applySession(auth, false);
     },
     [applySession],
   );
@@ -112,34 +143,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         body: input,
         skipAuthRefresh: true,
       });
-      await applySession(auth);
+      await applySession(auth, false);
     },
     [applySession],
   );
 
   const logout = useCallback(async () => {
-    const refreshToken = await tokenStore.getRefreshToken();
-    if (refreshToken) {
+    const isWeb = Platform.OS === 'web';
+    const refreshToken = isWeb ? null : await tokenStore.getRefreshToken();
+    if (isWeb || refreshToken) {
       await apiRequest<void>('/api/auth/logout', {
         method: 'POST',
-        body: { refreshToken },
+        body: isWeb ? {} : { refreshToken },
         skipAuthRefresh: true,
       }).catch(() => {});
     }
     await tokenStore.clear();
-    setUser(null);
-    setWorkspaces([]);
-    setActiveWorkspaceId(null);
-    setBiometricLocked(false);
-  }, []);
+    clearLocalState();
+  }, [clearLocalState]);
 
   const unlockWithBiometrics = useCallback(async (): Promise<boolean> => {
     if (Platform.OS === 'web') {
       setBiometricLocked(false);
       return true;
     }
-    const available = await LocalAuthentication.hasHardwareAsync();
-    if (!available) {
+    const [hasHardware, isEnrolled] = await Promise.all([
+      LocalAuthentication.hasHardwareAsync(),
+      LocalAuthentication.isEnrolledAsync(),
+    ]);
+    if (!hasHardware || !isEnrolled) {
       setBiometricLocked(false);
       return true;
     }
@@ -154,16 +186,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return false;
   }, []);
 
-  const deleteAccount = useCallback(async (password: string) => {
-    await apiRequest<void>('/api/account/delete', {
-      method: 'POST',
-      body: { password },
-    });
-    await tokenStore.clear();
-    setUser(null);
-    setWorkspaces([]);
-    setActiveWorkspaceId(null);
-  }, []);
+  const deleteAccount = useCallback(
+    async (password: string) => {
+      await apiRequest<void>('/api/account/delete', {
+        method: 'POST',
+        body: { password },
+      });
+      await tokenStore.clear();
+      clearLocalState();
+    },
+    [clearLocalState],
+  );
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null;
 
