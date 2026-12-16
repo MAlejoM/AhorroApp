@@ -8,9 +8,9 @@ Adicionalmente, el proyecto funciona como **Prueba de Concepto (PoC) de ingenier
 
 ## Estado Actual del Proyecto
 
-- **Fase actual:** Fase 0 — Fundación Documental, Modelo de Dominio DDD y Hoja de Ruta (`Completada`)
-- **Rama principal de trabajo:** `dev`
-- **Repositorio:** Privado personal (`MAlejoM/AhorroApp`) — sin código de aplicación aún; listo para iniciar Fase 1 (Scaffolding).
+- **Fase actual:** Fases 0, 1 y 2 implementadas y auditadas en `dev` (`75b9772`) — **36 tests unitarios OK** y **Expo Web export (20 rutas) OK**.
+- **Próximo paso inmediato:** Levantar PostgreSQL (Docker `:5436`/`:5437` o Neon), correr migraciones + tests de integración y validar en vivo el MVP Core en pareja antes de pasar a Fase 3. Ver detalle completo en [Estado Actual, Avances y Próximos Pasos](./docs/ESTADO-Y-AVANCES.md).
+- **Rama principal de trabajo:** `dev` (`MAlejoM/AhorroApp`, privado personal).
 
 ---
 
@@ -33,6 +33,7 @@ Adicionalmente, el proyecto funciona como **Prueba de Concepto (PoC) de ingenier
 Toda la documentación está redactada en Markdown estándar compatible con GitHub y **Notion**:
 
 ### Estrategia y Planificación
+- [Estado Actual, Avances y Próximos Pasos](./docs/ESTADO-Y-AVANCES.md) — Resumen detallado al día de hoy, auditorías resueltas, brechas y plan priorizado.
 - [Hoja de Ruta Detallada (Fases 0 a 5)](./docs/ROADMAP.md) — Épicas, checklists accionables, riesgos y Definition of Done para Notion.
 - [Fase 1 — Especificación Técnica de Scaffolding](./docs/fases/fase-1-scaffolding.md) — Arquitectura exacta del monorepo, `shared/`, Postgres dual en Neon, seguridad y Expo/Metro.
 - [Fase 2 — Especificación Técnica del MVP Core](./docs/fases/fase-2-mvp-core.md) — Auth con `scrypt` post-cuántico, pareja (`SHARED`), motor `HOURLY_POOL`, FCI diario, Presupuesto Libre y Simulador SVG.

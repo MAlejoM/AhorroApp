@@ -21,9 +21,9 @@ flowchart LR
 
 | Fase | Nombre | Objetivo Principal | Duración Estimada | Hito / Entregable Visible |
 |---|---|---|---|---|
-| **Fase 0** | Fundación Documental | Cerrar visión, DDD, máquinas de estado, arquitectura, seguridad, compliance y plan | 1 sesión (Completada) | Repo Git privado + 16 documentos fundacionales |
-| **Fase 1** | Scaffolding e Infra Base | Levantar monorepo `pnpm` (`core`, `back`, `mobile`, `tests`) + Postgres + CI | 1–2 semanas | App Expo corriendo en Web/Simulador pegando a `/api/health` en Neon/Docker |
-| **Fase 2** | MVP Core | Motor "Pagate a vos mismo primero", FCI automático, Presupuesto Libre y pareja | 3–4 semanas | MVP funcional usable a diario para ingresos variables y gastos en pareja |
+| **Fase 0** | Fundación Documental | Cerrar visión, DDD, máquinas de estado, arquitectura, seguridad, compliance y plan | **Completada** (`d65930f`) | Repo Git privado + documentación fundacional completa |
+| **Fase 1** | Scaffolding e Infra Base | Levantar monorepo `pnpm` (`shared`, `core`, `back`, `mobile`, `tests`) + Postgres + CI | **Completada y Auditada** (`87d8bce`) | Monorepo compilando, 22 tests unitarios iniciales y `export:web` OK |
+| **Fase 2** | MVP Core | Motor "Pagate a vos mismo primero", FCI automático, Presupuesto Libre y pareja | **Implementada y Auditada** (`75b9772`, pendiente DB en vivo + QA) | 36 tests unitarios OK, 20 rutas Web OK; falta migración/QA real |
 | **Fase 3** | Conectores Híbridos | Binance Read-Only, PPI Read-Only, Cron HTTP y Smart Import (captura/PDF/CSV) | 2–3 semanas | Patrimonio consolidado automático en ARS y USD sin carga manual tediosa |
 | **Fase 4** | QA y Publicación Tiendas | Pruebas reales en pareja, compliance Apple/Google y release en Stores | 3–4 semanas (incluye 14 días Play Store) | App aprobada y publicada en **Play Store**, **App Store** y **Web** |
 | **Fase 5** | Evolución y Venta | OAuth nativo (Apple/Google), alertas avanzadas y monetización opcional | Continua | Producto maduro listo para escalar o comercializar/vender |
@@ -46,25 +46,27 @@ Dejar la columna vertebral técnica funcionando de extremo a extremo (Empty Walk
 ### Épicas y Checklist Operativo (Notion)
 
 #### 1.1. Monorepo y Workspace `pnpm`
-- [ ] Configurar `package.json` raíz, `pnpm-workspace.yaml` (`core`, `back`, `mobile`, `tests`) y `tsconfig.base.json` estricto.
-- [ ] Configurar ESLint, Prettier y Husky (`pre-commit` con `typecheck` + `lint`; `pre-push` protegiendo rama `prd`).
-- [ ] Crear `shared-kernel` en `core/`: `Entity.ts`, `ValueObject.ts`, `Money.ts` (con `decimal.js`), `Dates.ts` (`America/Argentina/Buenos_Aires`), `DomainError.ts`, `ApiError.ts`.
+- [x] Configurar `package.json` raíz, `pnpm-workspace.yaml` (`shared`, `core`, `back`, `mobile`, `tests`) y `tsconfig.base.json` estricto.
+- [x] Configurar Husky (`pre-commit` con `typecheck`; `pre-push` protegiendo rama `prd`).
+- [x] Crear `shared-kernel` en `core/`: `Entity.ts`, `ValueObject.ts`, `Money.ts` (con `decimal.js`), `Dates.ts` (`America/Argentina/Buenos_Aires`), `DomainError.ts`, `ApiError.ts`.
 
 #### 1.2. Persistencia y Backend Base
-- [ ] Configurar Prisma 5 en `core/` con migración inicial de `User`, `Workspace`, `WorkspaceMembership` y `RefreshToken`.
-- [ ] Levantar `docker-compose.yml` local (PostgreSQL 16 en puerto dedicado) y `docker-compose.test.yml` (Postgres `tmpfs` para tests rápidos).
-- [ ] Configurar `back/` con Express 4, `helmet`, `cors`, `rate-limiter`, `requestLogger` (con redacción de secretos) y endpoint `GET /api/health`.
-- [ ] Implementar `AesGcmSecretCipher` (`ISecretCipher`) y `CronHttpGuard` (verificación HMAC-SHA256 + anti-replay) con tests unitarios.
+- [x] Configurar Prisma 5 en `core/` (esquema dual operacional + logs) con modelos base `User`, `Workspace`, `WorkspaceMembership` y `RefreshToken`. *(Migración pendiente de aplicar contra Docker/Neon encendido)*
+- [x] Definir `docker-compose.yml` local (PostgreSQL 16 `:5436`) y `docker-compose.test.yml` (Postgres `tmpfs` `:5437`).
+- [x] Configurar `back/` con Express 4, `helmet`, `cors`, `rate-limiter`, `requestLogger` (con redacción de secretos) y endpoint `GET /api/health`.
+- [x] Implementar `AesGcmSecretCipher` (`ISecretCipher`) y `CronHttpGuard` (verificación HMAC-SHA256 + anti-replay) con tests unitarios.
 
 #### 1.3. App Multiplataforma Expo (iOS, Android, Web)
-- [ ] Inicializar `mobile/` con Expo SDK vigente, **Expo Router** (rutas tipadas), **NativeWind** (Tailwind para RN) y soporte **React Native Web**.
-- [ ] Configurar `app.json` / `app.config.ts` con Bundle Identifier (iOS) y Package Name (Android) definitivos.
-- [ ] Implementar `apiClient` con manejo de `accessToken` + `refreshToken` usando `expo-secure-store` en nativo y estrategia segura en Web.
-- [ ] Validar compilación estática Web (`npx expo export --platform web`) y arranque en simulador iOS / emulador Android o Expo Go.
+- [x] Inicializar `mobile/` con Expo SDK 52, **Expo Router** (rutas tipadas), **NativeWind v4** y soporte **React Native Web**.
+- [x] Configurar `app.config.ts` con Bundle Identifier (`app.ahorro.mobile{.dev,.tst}`) y Package Name definitivos + `eas.json`.
+- [x] Implementar `apiClient` con manejo de `accessToken` + `refreshToken` usando `expo-secure-store` en nativo y memoria en Web.
+- [x] Validar compilación estática Web (`pnpm export:web`) con resultado exitoso.
+- [ ] Validar arranque en simulador iOS / emulador Android / Expo Go conectado al backend real.
 
 #### 1.4. CI y Entorno Cloud Inicial
-- [ ] Crear workflow de GitHub Actions (`.github/workflows/ci.yml`): `pnpm install`, `pnpm typecheck`, `pnpm test:unit`, `pnpm test:integration` (con service Postgres).
-- [ ] Configurar base de datos en **Neon Free Tier** (rama `dev`/`tst`) y archivo `.env.example` documentado en raíz, `back/` y `mobile/`.
+- [x] Crear workflow de GitHub Actions (`.github/workflows/ci.yml`): `pnpm install`, `pnpm typecheck`, `pnpm test:unit`, `pnpm test:integration`, `pnpm export:web`.
+- [x] Documentar `.env.example` completo en raíz.
+- [ ] Configurar las 2 bases de datos en **Neon Free Tier** (`ahorroapp` y `ahorroapp_logs`).
 
 ### Prerrequisitos Externos (Usuario)
 - Cuenta creada en **Neon** (Free Tier) con cadena de conexión `DATABASE_URL` (pooled y direct para migraciones).
@@ -91,30 +93,28 @@ Entregar la primera versión realmente utilizable en el día a día por vos y po
 ### Épicas y Checklist Operativo (Notion)
 
 #### 2.1. Autenticación, Workspaces y Compliance de Cuenta
-- [ ] Registro e inicio de sesión con Email + Password (`argon2` o `bcrypt`), JWT corto (15m) + Refresh Token rotativo (30d).
-- [ ] Desbloqueo biométrico local (`expo-local-authentication` FaceID / Huella) protegiendo el acceso a la app.
-- [ ] Gestión de **Workspaces**: creación automática de `Workspace PERSONAL` al registrarse + flujo de invitación y aceptación para `Workspace SHARED` (pareja).
-- [ ] Flujo completo de **Eliminación de Cuenta In-App** (`AccountDeletionRequest`): confirmación explícita, borrado/anonimización de credenciales, cuentas y datos personales en cumplimiento de Apple/Google.
+- [x] Registro e inicio de sesión con Email + Password (`scrypt` post-cuántico en `node:crypto`), JWT `HS512` (15m) + Refresh Token rotativo (30d).
+- [x] Desbloqueo biométrico local (`expo-local-authentication` FaceID / Huella) + toggle `PATCH /api/auth/biometrics`.
+- [x] Gestión de **Workspaces**: creación automática de `Workspace PERSONAL` al registrarse + flujo de invitación y aceptación para `Workspace SHARED` (pareja).
+- [x] Flujo completo de **Eliminación de Cuenta In-App** (`POST /api/account/delete` / `AccountDeletionRequest`).
 
 #### 2.2. Motor de Ingresos y Asignación ("Pagate Primero")
-- [ ] Configuración de `IncomeSource`:
-  - Modo **Fijo** (sueldo mensual en ARS o USD).
-  - Modo **Variable por Pool de Horas** (horas trabajadas, grilla de tarifas USD/h, % comisión, % retención/reinversión empresarial, tipo de cambio de referencia).
-- [ ] Registro de `IncomeEvent`: cálculo determinístico de neto en mano y disparo del `AllocationPlan`.
-- [ ] Motor de `AllocationRule` por **etapas (`SavingsPlanStage`)**:
-  - Regla personalizable (ej. 20% Fijos / 15% Gustos / 65% Ahorro).
-  - Transición automática o asistida de Etapa 1 (*Colchón de Liquidez FCI T+0*, ej. 4–6 meses de gastos) a Etapa 2 (*Diversificación 50% FCI / 50% Dólar o activos USD*).
-- [ ] **Presupuesto Libre Sin Culpa (`FreeSpendingBudget`)**: cálculo automático del disponible del mes, restante semanal y **disponible por día** para el bloque de gastos variables/gustos, con registro ultrarrápido de gastos en 2 toques (pensado para QA sin fricción).
+- [x] Configuración de `IncomeSource` (`FIXED` y `HOURLY_POOL` con grilla USD/h, % comisión y % retención/reinversión empresarial).
+- [x] Registro de `IncomeEvent`: cálculo determinístico de neto en mano, contador acumulado de reinversión empresa y disparo de asignación.
+- [x] Motor de `AllocationRule` por **etapas (`SavingsPlanStage`)** (ej. 20/15/65 y transiciones Colchón -> Diversificación -> Crecimiento).
+- [x] **Presupuesto Libre Sin Culpa (`FreeSpendingBudget`)**: cálculo de disponible del mes, semana y hoy + modo dual (gasto rápido 2 toques o ajuste semanal de saldo).
 
 #### 2.3. Cuentas, Rendimiento FCI Automático y Tipo de Cambio
-- [ ] CRUD de `FinancialAccount` (Caja de ahorro, Billetera, FCI Money Market, Broker, Crypto, Efectivo) con soporte `PERSONAL` o `SHARED`.
-- [ ] `YieldProfile`: configuración de TNA (ej. 26% TNA), capitalización diaria automática (calculada por fecha `America/Argentina/Buenos_Aires` sin depender de un cron corriendo 24/7) y botón de **"Conciliar saldo real"** en 1 toque.
-- [ ] Módulo `FxRate`: carga y actualización de cotización de referencia (**Oficial, MEP, Crypto/USDT**) con valuación total del patrimonio unificada en **ARS y USD**.
+- [x] CRUD de `FinancialAccount` con soporte `PRIVATE_TO_OWNER` o `WORKSPACE_SHARED`.
+- [x] `YieldProfile`: TNA configurable, capitalización diaria automática en `America/Argentina/Buenos_Aires` y botón de **"Conciliar saldo real"**.
+- [x] Módulo `FxRate`: adaptador `DolarApiProvider` (**Oficial, MEP, CCL, Crypto**) con caché PostgreSQL + override manual por evento.
 
-#### 2.4. Copiloto, Simulador y Onboarding
-- [ ] Pantalla **Simulador Interactivo de Cartera**: sliders de horas mensuales (35–40h), dólar, tasa de ahorro (%) y TNA del FCI proyectando saldo a 3, 6, 12 y 24 meses (capital aportado vs interés compuesto generado).
-- [ ] Alertas tempranas en dashboard: *Cobertura cambiaria* (TNA mensual vs variación USD del mes) y *Progreso hacia meta de colchón*.
-- [ ] Onboarding guiado diferenciado: flujo rápido "Quiero ordenar mis gastos sin culpa" vs "Quiero optimizar ingresos y cartera ARS/USD".
+#### 2.4. Copiloto, Simulador, Onboarding y Validación Real
+- [x] Pantalla **Simulador Interactivo de Cartera** con gráfico SVG (`react-native-svg`) a 3, 6, 12 y 24 meses.
+- [x] Alertas tempranas en dashboard: *Cobertura cambiaria* y *Progreso hacia meta de colchón*.
+- [x] Onboarding guiado diferenciado (*Inversor 20/15/65* vs *Orden Simple 50/30/20*).
+- [ ] Correr migración Prisma real y suite de integración de Fase 2 contra PostgreSQL (`:5437` / Neon).
+- [ ] Validación real en pareja (vos y tu novia usando la app durante al menos 1 ciclo de cobro real).
 
 ### Prerrequisitos Externos (Usuario)
 - Definir montos reales iniciales para probar escenarios en pareja.
